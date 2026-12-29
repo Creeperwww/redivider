@@ -1758,9 +1758,33 @@ func _test_tree_view() -> void:
 	var now_depth: int = int(main._history.nodes[main._history.current]["depth"])
 	var tri_ok: bool = true
 	for tn in tri_nodes:
-		if int(main._history.nodes[int(tn)]["depth"]) != now_depth or (main._time_path as Array).has(int(tn)):
+		var tn_depth: int = int(main._history.nodes[int(tn)]["depth"])
+		if tn_depth > now_depth or (main._time_path as Array).has(int(tn)):
 			tri_ok = false
-	_check(tri_ok, "三角形指示的节点深度等于当前时间、且都在被放弃的旧分支上")
+	_check(tri_ok, "三角形指示的节点深度不超过当前时间、且都在被放弃的旧分支上")
+	# 每条旧分支的三角节点位置 = 链头 + min(光标深度 - 链头深度, 链长 - 1)：
+	# 光标在分支长度内时对应同深度节点；超出链长（在分支终点右面）时停在分支最后一个节点上
+	var tri_pos_ok: bool = true
+	for tn2 in tri_nodes:
+		var head_depth: int = int(main._history.nodes[int(tn2)]["depth"])
+		var expect: int = head_depth + mini(now_depth - head_depth, 0)
+		if int(main._history.nodes[int(tn2)]["depth"]) != expect:
+			tri_pos_ok = false
+	_check(tri_pos_ok, "三角形节点位置符合 min(光标深度, 链尾深度) 规则")
+	# 把光标沿当前时间线推进到很远的未来（超过所有旧分支的终点），三角形应停在旧分支终点
+	main._handle_tree_key(_key(KEY_E))
+	var now_depth2: int = int(main._history.nodes[main._history.current]["depth"])
+	var tri_far: Array = main._tree_subtree_time_nodes()
+	var tri_far_ok: bool = tri_far.size() >= 1
+	for tf in tri_far:
+		var kids2: Array = main._history.nodes[int(tf)]["children"]
+		var at_tail: bool = (kids2 as Array).is_empty()
+		var tf_depth: int = int(main._history.nodes[int(tf)]["depth"])
+		if tf_depth > now_depth2 or (main._time_path as Array).has(int(tf)):
+			tri_far_ok = false
+		if not at_tail and tf_depth != now_depth2:
+			tri_far_ok = false
+	_check(tri_far_ok, "光标推进后：分支长度不够时三角形停在分支终点，够长时仍对应同深度节点")
 	main.queue_free()
 	await process_frame
 	await process_frame

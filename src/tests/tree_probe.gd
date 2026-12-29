@@ -77,6 +77,10 @@ func _run() -> void:
 	cr.position = click_target
 	main._unhandled_input(cr)
 	await _frames(8)
+	# 光标推进到当前时间线终点（现在）：旧分支早已走完，三角形应停在分支终点
+	for i in 12:
+		main._handle_tree_key(_key(KEY_E))
+	await _frames(8)
 	# 直接截一帧（write-movie 在 4.8 headless 下崩溃，改用 viewport 截图）
 	var img: Image = root.get_viewport().get_texture().get_image()
 	img.save_png(ProjectSettings.globalize_path("res://../shots/tree_view/tree.png"))

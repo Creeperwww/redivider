@@ -2207,9 +2207,10 @@ func _draw_tree_view(vs: Vector2) -> void:
 		draw_colored_polygon(tri, tri_col)
 
 
-## 收集每条被放弃的旧分支上与回溯光标同一时间（同深度）的节点 id —— 供正三角指示器标注。
+## 收集每条被放弃的旧分支上与回溯光标同一时间（同深度）的节点 id —— 供正三角指示器标注"循环走到哪一部分"。
 ## 旧分支都是线性链：从链头（depth 最小）往后走 (光标深度 - 链头深度) 步即对应节点；
-## 分支不够长（光标时间早于链头或超出链尾）时该分支没有对应节点，跳过。
+## 光标时间早于链头时该分支还没开始，跳过；光标时间超出链尾（在分支终点的右面）时，
+## 三角形停在分支最后一个节点上，表示这条旧时间线已经走完。
 func _tree_subtree_time_nodes() -> Array[int]:
 	var out: Array[int] = []
 	if _time_path.is_empty() or _tree_pos.is_empty():
@@ -2222,15 +2223,15 @@ func _tree_subtree_time_nodes() -> Array[int]:
 			continue
 		var nid: int = int(id)
 		var steps: int = cur_depth - int(_history.nodes[nid]["depth"])
-		var ok: bool = steps >= 0
-		for i in maxi(steps, 0):
+		if steps < 0:
+			continue
+		for i in steps:
 			var kids_arr: Array = _history.nodes[nid]["children"]
 			if (kids_arr as Array).is_empty():
-				ok = false
+				# 分支已经走完了：光标时间还在它的终点右面时，三角形停在分支最后一个节点上
 				break
 			nid = int(kids_arr[0])
-		if ok:
-			out.append(nid)
+		out.append(nid)
 	return out
 
 
