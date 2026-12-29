@@ -1,6 +1,6 @@
 extends Node2D
 ## REDIVIDER —— 主控制器：负责把 Sokoban 逻辑画出来，并提供界面、输入与存档。
-## 正常走每一步都会写入时间线。Tab 进入时间回溯：E / Q 在历史步之间前后挪光标（只预览，不改盘面），
+## 正常走每一步都会写入时间线。Tab 进入时间回溯：Q / E 在历史步之间前后挪光标（Q=过去、E=未来；只预览，不改盘面），
 ## Enter 确认回溯到光标那一步：世界（箱子 / 步数 / 推箱数）回到那一步，但玩家操控的角色不会跟着回溯，留在原地不动；
 ## 从那一步到你跳走前的整段旧路线打结成环，变成灰色“循环旧我”（衔尾蛇），从分叉点出发。
 ## 之后你每走成一步，所有循环旧我就沿旧路跟一步；走到旧路线尽头便瞬间回到环的起点
@@ -19,7 +19,7 @@ const BOTTOM_H := 58.0
 ## 第 4 关（下标 3）讲回溯操作，第 5 关（下标 4）讲“因果效应”：平时一次只能推 1 个箱子，回溯后的记录不看阻挡、连锁推动。
 const TUTORIAL_BACKTRACK_LEVEL := 3
 const TUTORIAL_CAUSAL_LEVEL := 4
-const TUTORIAL_BACKTRACK_BODY := "按 Tab 回溯时间：按 Q / E / 鼠标滚轮沿时间移动，按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n走过的那段路会变成记录，之后你每走一步，\n它就沿旧路跟一步，还能替你推动挡路的箱子和自己。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
+const TUTORIAL_BACKTRACK_BODY := "按 Tab 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n走过的那段路会变成记录，之后你每走一步，\n它就沿旧路跟一步，还能替你推动挡路的箱子和自己。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
 const TUTORIAL_CAUSAL_BODY := "平时你一次只能推动 1 个箱子，两个箱子连在一起就推不动。\n但记录是历史的回声：它沿旧路向前、不看前方阻挡——\n由于因果效应，前面叠着几个箱子、还是你自己，都会被它连锁推走。\n箱子被顶到墙上会爆炸，你被顶到墙上爆炸则失败。"
 const MOVE_TIME := 0.085
 ## 玩家走完一步后，循环旧我（副本）起身跟步前的停顿：留出这段延迟，能一眼看清“先玩家、后副本”。
@@ -201,6 +201,9 @@ var _btn_restart: Button
 ## 循环旧我（副本）跟步延迟开关：开 = 副本在玩家走完后停顿 GHOST_DELAY 再动；关 = 立即跟上。
 var _ghost_delay: bool = true
 var _btn_delay: Button
+## 时间之树遮罩的透明度（0 = 完全透明，盘面全可见）与对应滑块。
+var _tree_mask_alpha: float = 0.62
+var _slider_mask: HSlider
 ## 玩家被循环旧我挤爆后的死亡状态：定住不能动，只能按 Z 撤回或 R 重开。
 var _dead: bool = false
 
@@ -327,7 +330,7 @@ func _on_viewport_resized() -> void:
 #  输入
 # =====================================================================
 
-## 时间模式下的鼠标滚轮：向上滚回到更早，向下滚往后预览（与 E / Q 等价）。
+## 时间模式下的鼠标滚轮：向上滚回到更早，向下滚往后预览（与 Q / E 等价）。
 ## 用 _input 而不是 _unhandled_input：滚轮落在顶栏按钮上时也能正常回溯。
 func _input(event: InputEvent) -> void:
 	if _overlay_mode != "":
@@ -336,6 +339,9 @@ func _input(event: InputEvent) -> void:
 		if _view == VIEW_TIME:
 			_handle_time_wheel(event)
 		elif _view == VIEW_TREE:
+			# 悬停在遮罩透明度滑块上时，滚轮归滑块用（调透明度），不缩放时间之树
+			if _slider_mask != null and _slider_mask.get_global_rect().has_point(_slider_mask.get_global_mouse_position()):
+				return
 			_handle_tree_wheel(event)
 		else:
 			return
@@ -456,17 +462,17 @@ func _handle_key(event: InputEventKey) -> void:
 	get_viewport().set_input_as_handled()
 
 
-## 时间模式：方向键失效；E 回到更早一步、Q 往后一步（只移动光标预览），Enter / 空格确认回溯到光标处，Esc / Tab 返回。
+## 时间模式：方向键失效；Q 往左回到更早一步、E 往右去未来一步（只移动光标预览），Enter / 空格确认回溯到光标处，Esc / Tab 返回。
 func _handle_time_key(event: InputEventKey) -> void:
 	match event.keycode:
 		KEY_TAB, KEY_ESCAPE:
 			if not event.echo:
 				_exit_time_mode()
-		KEY_E:
+		KEY_Q:
 			if not event.echo:
 				_scrub_wheel_accum = 0.0
 				_scrub_time(-1)
-		KEY_Q:
+		KEY_E:
 			if not event.echo:
 				_scrub_wheel_accum = 0.0
 				_scrub_time(1)
@@ -481,13 +487,13 @@ func _handle_time_key(event: InputEventKey) -> void:
 				_restart_level(false)
 		KEY_LEFT, KEY_A, KEY_RIGHT, KEY_D, KEY_UP, KEY_W, KEY_DOWN, KEY_S:
 			if not event.echo:
-				_flash_msg("时间模式里不能走动：按 E 或滚轮回到更早、Q 往后，Enter / 空格确认回溯；按 X 打开时间之树", Color("#ffcf80"))
+				_flash_msg("时间模式里不能走动：按 Q 或滚轮回到更早、E 往后，Enter / 空格确认回溯；按 X 打开时间之树", Color("#ffcf80"))
 
 
 ## —— 时间之树视图 ——
 ## 在时间回溯模式按 X 进入：整棵历史树横向铺开（根在最左、新节点向右生长），
-## 进入时视角自动居中到当前节点；可拖动平移、滚轮缩放；E / Q 或 ← / → 移动光标、
-## 点击节点直接选中光标；Enter / 空格确认回溯（成功后自动回到主视角棋盘）。
+## 进入时视角自动居中到当前节点；可拖动平移、滚轮缩放；Q / ← 过去、E / → 未来移动光标、
+## 点击节点直接让世界跳转到那个时间点；Enter / 空格确认回溯（成功后自动回到主视角棋盘）。
 
 func _enter_tree_view() -> void:
 	if _view != VIEW_TIME or _time_path.is_empty():
@@ -501,7 +507,7 @@ func _enter_tree_view() -> void:
 	_tree_dragging = false
 	_view = VIEW_TREE
 	_refresh_hud()
-	_flash_msg("时间之树：拖动平移 · 滚轮缩放 · 点击节点选中；E / Q 或 ← / → 移动光标，Enter / 空格确认回溯后回到棋盘；X / Esc 返回", Color("#8fe0bd"), 4.0)
+	_flash_msg("时间之树：拖动平移 · 滚轮缩放 · 点击节点直接跳转到那个时间点；Q / ← 过去、E / → 未来，Enter / 空格确认回溯后回到棋盘；X / Esc 返回", Color("#8fe0bd"), 4.0)
 	queue_redraw()
 
 
@@ -604,21 +610,24 @@ func _tree_node_at(screen_pos: Vector2) -> int:
 	return near
 
 
-## 点击节点：把它设为回溯光标（只能沿当前时间线选；废弃的旧分支会提示）。
+## 点击节点：直接让世界跳转到那个时间点（只能沿当前时间线点；废弃的旧分支会提示）。
+## 点过去的时间点 = 设好光标并立刻确认回溯（世界跳转、自动回主视角）；点“现在”只把光标挪过去。
 func _tree_click(screen_pos: Vector2) -> void:
 	var id: int = _tree_node_at(screen_pos)
 	if id < 0:
 		return
 	var idx: int = _time_path.find(id)
 	if idx == -1:
-		_flash_msg("这个节点在被放弃的旧时间线上：回溯只能沿当前时间线（亮色的那条）选取", Color("#ffcf80"), 2.6)
-		return
-	if idx == _scrub_idx:
+		_flash_msg("这个节点在被放弃的旧时间线上：跳转只能沿当前时间线（亮色的那条）选取", Color("#ffcf80"), 2.6)
 		return
 	_scrub_wheel_accum = 0.0
 	_scrub_idx = idx
 	_refresh_hud()
-	queue_redraw()
+	if idx >= _time_path.size() - 1:
+		# 点的是“现在”：光标挪过去即可，不用分叉
+		queue_redraw()
+		return
+	_confirm_time_jump()
 
 
 func _handle_tree_key(event: InputEventKey) -> void:
@@ -626,17 +635,17 @@ func _handle_tree_key(event: InputEventKey) -> void:
 		KEY_X, KEY_ESCAPE, KEY_TAB:
 			if not event.echo:
 				_exit_tree_view()
-		KEY_E, KEY_LEFT, KEY_A:
+		KEY_Q, KEY_LEFT, KEY_A:
 			if not event.echo:
 				_scrub_wheel_accum = 0.0
 				_scrub_time(-1)
-		KEY_Q, KEY_RIGHT, KEY_D:
+		KEY_E, KEY_RIGHT, KEY_D:
 			if not event.echo:
 				_scrub_wheel_accum = 0.0
 				_scrub_time(1)
 		KEY_UP, KEY_W, KEY_DOWN, KEY_S:
 			if not event.echo:
-				_flash_msg("上下键在树里没有作用：用 E / Q 或 ← / → 沿当前时间线移动光标", Color("#ffcf80"), 1.8)
+				_flash_msg("上下键在树里没有作用：用 Q / E 或 ← / → 沿当前时间线移动光标", Color("#ffcf80"), 1.8)
 		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
 			if not event.echo:
 				_confirm_time_jump()
@@ -1026,7 +1035,7 @@ func _on_tab_pressed() -> void:
 		if _time_path.size() <= 1:
 			_flash_msg("还没走过一步：先回棋盘走几步，再回来回溯", Color("#ffcf80"), 2.2)
 		else:
-			_flash_msg("时间回溯：按 E 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（之后那一段旧路线会打结成循环旧我）；按 X 打开时间之树", Color("#8fe0bd"), 2.8)
+			_flash_msg("时间回溯：按 Q 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（之后那一段旧路线会打结成循环旧我）；按 X 打开时间之树", Color("#8fe0bd"), 2.8)
 	else:
 		_view = VIEW_NORMAL
 		_time_path.clear()
@@ -1047,7 +1056,7 @@ func _exit_time_mode() -> void:
 	queue_redraw()
 
 
-## 时间模式 / 时间之树 E / Q / ← / →：沿当前时间线把光标往前（更早）或往后（更晚）挪一步；只改预览，不改盘面与历史。
+## 时间模式 / 时间之树 Q / E / ← / →：沿当前时间线把光标往前（更早）或往后（更晚）挪一步；只改预览，不改盘面与历史。
 func _scrub_time(delta: int) -> void:
 	if (_view != VIEW_TIME and _view != VIEW_TREE) or _time_path.is_empty():
 		return
@@ -1056,7 +1065,7 @@ func _scrub_time(delta: int) -> void:
 		_flash_msg("已经回到本关最开始的第 0 步了", Color("#ffcf80"), 1.6)
 		return
 	if ni > _time_path.size() - 1:
-		_flash_msg("已经是现在了（要按 E 回到更早才能分叉）", Color("#ffcf80"), 1.6)
+		_flash_msg("已经是现在了（要按 Q 回到更早才能分叉）", Color("#ffcf80"), 1.6)
 		return
 	_scrub_idx = ni
 	_refresh_hud()
@@ -1090,7 +1099,7 @@ func _confirm_time_jump() -> void:
 	if (_view != VIEW_TIME and _view != VIEW_TREE) or _time_path.is_empty():
 		return
 	if _scrub_idx >= _time_path.size() - 1:
-		_flash_msg("这里就是现在：先按 E 回到更早的某一步，再按 Enter / 空格确认回溯", Color("#ffcf80"), 2.2)
+		_flash_msg("这里就是现在：先按 Q 回到更早的某一步，再按 Enter / 空格确认回溯", Color("#ffcf80"), 2.2)
 		return
 	# 角色留在原地不动：当前位置就是现在站着的地方；光标那一步的节点快照（含那时的箱子）
 	var stay: Vector2i = _sok.player
@@ -1415,7 +1424,43 @@ func _build_hud() -> void:
 	_btn_restart.pressed.connect(_on_restart)
 	right.add_child(_btn_restart)
 
-	# ---------- 右上角：旧我跟步延迟开关（顶栏下方隔一点距离） ----------
+	# ---------- 右上角：树遮罩透明度滑块 + 旧我跟步延迟开关（在其下方） ----------
+	var slider_anchor := Control.new()
+	slider_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_ui.add_child(slider_anchor)
+	slider_anchor.anchor_left = 1.0
+	slider_anchor.anchor_right = 1.0
+	slider_anchor.anchor_top = 0.0
+	slider_anchor.anchor_bottom = 0.0
+	slider_anchor.offset_left = -150.0
+	slider_anchor.offset_right = -26.0
+	slider_anchor.offset_top = 14.0 + 64.0 + 12.0
+	slider_anchor.offset_bottom = 14.0 + 64.0 + 12.0 + 40.0
+	var mask_row := HBoxContainer.new()
+	mask_row.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mask_row.add_theme_constant_override("separation", 8)
+	slider_anchor.add_child(mask_row)
+	var mask_label := Label.new()
+	mask_label.text = "遮罩"
+	mask_label.add_theme_font_override("font", _ui_font)
+	mask_label.add_theme_font_size_override("font_size", 14)
+	mask_label.add_theme_color_override("font_color", Color(0.78, 0.86, 1.0, 0.9))
+	mask_row.add_child(mask_label)
+	_slider_mask = HSlider.new()
+	_slider_mask.min_value = 0.0
+	_slider_mask.max_value = 0.9
+	_slider_mask.step = 0.02
+	_slider_mask.value = _tree_mask_alpha
+	_slider_mask.custom_minimum_size = Vector2(0, 40)
+	_slider_mask.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slider_mask.tooltip_text = "时间之树遮罩的透明度：越大盘面越暗，越小越能看清后面的棋盘"
+	_slider_mask.value_changed.connect(func(v: float) -> void:
+		_tree_mask_alpha = v
+		if _view == VIEW_TREE:
+			queue_redraw()
+	)
+	mask_row.add_child(_slider_mask)
+
 	var delay_anchor := Control.new()
 	delay_anchor.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_ui.add_child(delay_anchor)
@@ -1425,8 +1470,8 @@ func _build_hud() -> void:
 	delay_anchor.anchor_bottom = 0.0
 	delay_anchor.offset_left = -150.0
 	delay_anchor.offset_right = -26.0
-	delay_anchor.offset_top = 14.0 + 64.0 + 12.0
-	delay_anchor.offset_bottom = 14.0 + 64.0 + 12.0 + 40.0
+	delay_anchor.offset_top = 14.0 + 64.0 + 12.0 + 48.0
+	delay_anchor.offset_bottom = 14.0 + 64.0 + 12.0 + 48.0 + 40.0
 	_btn_delay = _make_button("延迟：开", false, 124, 40)
 	_btn_delay.tooltip_text = "开关循环旧我的跟步延迟：关掉后副本立即跟上，通关演示更快"
 	_btn_delay.pressed.connect(_on_toggle_ghost_delay)
@@ -1652,7 +1697,7 @@ func _open_tutorial(level_index: int) -> void:
 		_tutorial_title.text = "时间回溯"
 		_tutorial_sub.text = "关卡不可能完成？"
 		_tutorial_key_cap.text = "Tab"
-		_tutorial_key_text.text = "Q / E / 滚轮移动"
+		_tutorial_key_text.text = "Q 过去 · E 未来 · 滚轮"
 		_tutorial_body.text = TUTORIAL_BACKTRACK_BODY
 	_overlay_mode = "tutorial"
 	_dim.visible = true
@@ -2038,7 +2083,7 @@ func _draw_time_banner() -> void:
 	elif pre:
 		txt = "回溯预览 · 第 %d 步 / 共 %d 步（世界回到这一步，你留在原地）　　E / ↑滚轮 更早　Q / ↓滚轮 往后　Enter / 空格 确认回溯　Esc 取消" % [_scrub_idx, steps]
 	else:
-		txt = "时间模式 · 现在（第 %d 步 / 共 %d 步）　按 E 或上下滚轮回到更早的某一步，再按 Enter / 空格 确认回溯" % [steps, steps]
+		txt = "时间模式 · 现在（第 %d 步 / 共 %d 步）　按 Q 或上下滚轮回到更早的某一步，再按 Enter / 空格 确认回溯" % [steps, steps]
 	var fsz: int = 15
 	var tw: Vector2 = _bold_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
 	var w: float = minf(tw.x + 44.0, vs.x - 32.0)
@@ -2055,8 +2100,8 @@ func _draw_time_banner() -> void:
 func _draw_tree_view(vs: Vector2) -> void:
 	if _tree_pos.is_empty():
 		return
-	# 半透明遮罩：时间之树像蒙在盘面上的一层薄纱，棋盘隐约可见
-	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.03, 0.07, 0.14, 0.62))
+	# 半透明遮罩：时间之树像蒙在盘面上的一层薄纱，棋盘隐约可见（透明度右上角滑块可调）
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.03, 0.07, 0.14, _tree_mask_alpha))
 	var path_set := {}
 	for nid in _time_path:
 		path_set[int(nid)] = true
@@ -2146,13 +2191,52 @@ func _draw_tree_view(vs: Vector2) -> void:
 				ipos.x = sp.x - node_r - 10.0 - isz.x
 			draw_style_box(_sb(Color(0.03, 0.07, 0.13, 0.92), 8, 1, Color(0.4, 0.55, 0.8, 0.5)), Rect2(ipos - Vector2(8, 4), isz + Vector2(16, 12)))
 			draw_string(_bold_font, Vector2(ipos.x, ipos.y + 12.0), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.9, 0.95, 1.0))
+	# —— 子树的时间指示：每条被放弃的旧分支上，与光标同一时间的节点正下方画一个正三角指向它 ——
+	var tri_col := Color(0.55, 0.95, 0.70, 0.8)
+	for tid in _tree_subtree_time_nodes():
+		var tsp := _tree_to_screen(_tree_pos[tid], vs)
+		var r: float = node_r * 0.85
+		var gap: float = 5.0 + 3.0 * _tree_zoom
+		var apex := Vector2(tsp.x, tsp.y + node_r + gap)
+		var h: float = r * 1.732
+		var tri := PackedVector2Array([
+			apex, apex + Vector2(-r, h), apex + Vector2(r, h),
+		])
+		draw_colored_polygon(tri, tri_col)
+
+
+## 收集每条被放弃的旧分支上与回溯光标同一时间（同深度）的节点 id —— 供正三角指示器标注。
+## 旧分支都是线性链：从链头（depth 最小）往后走 (光标深度 - 链头深度) 步即对应节点；
+## 分支不够长（光标时间早于链头或超出链尾）时该分支没有对应节点，跳过。
+func _tree_subtree_time_nodes() -> Array[int]:
+	var out: Array[int] = []
+	if _time_path.is_empty() or _tree_pos.is_empty():
+		return out
+	var cur_id: int = _time_path[clampi(_scrub_idx, 0, _time_path.size() - 1)]
+	var cur_depth: int = int(_history.nodes[cur_id]["depth"])
+	for id in _tree_pos:
+		var pid: int = int(_history.nodes[id]["parent"])
+		if pid < 0 or (_history.nodes[pid]["children"] as Array).has(int(id)):
+			continue
+		var nid: int = int(id)
+		var steps: int = cur_depth - int(_history.nodes[nid]["depth"])
+		var ok: bool = steps >= 0
+		for i in maxi(steps, 0):
+			var kids_arr: Array = _history.nodes[nid]["children"]
+			if (kids_arr as Array).is_empty():
+				ok = false
+				break
+			nid = int(kids_arr[0])
+		if ok:
+			out.append(nid)
+	return out
 
 
 ## 时间之树顶部横幅。
 func _draw_tree_banner(vs: Vector2) -> void:
 	var steps: int = maxi(_time_path.size() - 1, 0)
 	var cursor_depth: int = int(_history.nodes[_time_path[clampi(_scrub_idx, 0, _time_path.size() - 1)]]["depth"])
-	var txt: String = "时间之树 · %d 个节点，光标在第 %d / %d 步　　拖动 平移 · 滚轮 缩放 · 点击节点 选中　　E / Q 或 ← / → 移动光标　Enter / 空格 确认回溯后回到棋盘　X / Esc 返回" % [_tree_pos.size(), cursor_depth, steps]
+	var txt: String = "时间之树 · %d 个节点，光标在第 %d / %d 步　　拖动 平移 · 滚轮 缩放 · 点击节点 直接跳转　　Q / ← 过去 · E / → 未来　Enter / 空格 确认回溯　X / Esc 返回" % [_tree_pos.size(), cursor_depth, steps]
 	var fsz: int = 15
 	var tw: Vector2 = _bold_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
 	var w: float = minf(tw.x + 44.0, vs.x - 32.0)

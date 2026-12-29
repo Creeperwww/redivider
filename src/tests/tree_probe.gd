@@ -41,7 +41,7 @@ func _run() -> void:
 	main._on_tab_pressed()
 	await _frames(5)
 	for i in 5:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await _frames(2)
 	main._handle_time_key(_key(KEY_ENTER))
 	await _frames(10)
@@ -52,7 +52,7 @@ func _run() -> void:
 	main._on_tab_pressed()
 	await _frames(5)
 	for i in 4:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await _frames(2)
 	main._handle_time_key(_key(KEY_ENTER))
 	await _frames(10)
@@ -64,7 +64,7 @@ func _run() -> void:
 	await _frames(5)
 	main._handle_time_key(_key(KEY_X))
 	await _frames(8)
-	main._handle_tree_key(_key(KEY_E))
+	main._handle_tree_key(_key(KEY_Q))
 	await _frames(6)
 	# 直接截一帧（write-movie 在 4.8 headless 下崩溃，改用 viewport 截图）
 	var img: Image = root.get_viewport().get_texture().get_image()

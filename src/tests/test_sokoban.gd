@@ -675,10 +675,10 @@ func _test_time_flow() -> void:
 	await process_frame
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 10, "时间模式按 WASD 也不会移动")
 
-	# 光标在现在时：Q 不能往后，Enter 不能分叉
-	main._handle_time_key(_key(KEY_Q))
+	# 光标在现在时：E 不能往后，Enter 不能分叉
+	main._handle_time_key(_key(KEY_E))
 	await process_frame
-	_check(main._scrub_idx == 10 and main._toast_text.find("已经是现在") != -1, "光标在现在时按 Q 只提示")
+	_check(main._scrub_idx == 10 and main._toast_text.find("已经是现在") != -1, "光标在现在时按 E 只提示")
 	# 滚轮：向上回到更早、向下往后；离开时间模式后滚轮不生效
 	main._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
 	await process_frame
@@ -720,11 +720,11 @@ func _test_time_flow() -> void:
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
 	_check(main._remnants.is_empty() and main._history.nodes.size() == 11 and main._view == 1, "光标在现在时按 Enter 不创建任何时间线或旧我")
-	_check(main._toast_text.find("先按 E") != -1, "光标在现在时 Enter 提示先回到更早")
+	_check(main._toast_text.find("先按 Q") != -1, "光标在现在时 Enter 提示先回到更早")
 	# 退出时间模式后滚轮不再影响回溯状态
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	_check(main._scrub_idx == 9, "E 回到第 9 步")
+	_check(main._scrub_idx == 9, "Q 回到第 9 步")
 	main._handle_time_key(_key(KEY_ESCAPE))
 	await process_frame
 	_check(main._view == 0 and main._scrub_idx == 0, "Esc 取消回溯")
@@ -743,14 +743,14 @@ func _test_time_flow() -> void:
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
 	_check(main._remnants.is_empty() and main._history.nodes.size() == 11 and main._view == 1, "光标在现在时按 Enter 不创建任何时间线或旧我")
-	_check(main._toast_text.find("先按 E") != -1, "光标在现在时 Enter 提示先回到更早")
+	_check(main._toast_text.find("先按 Q") != -1, "光标在现在时 Enter 提示先回到更早")
 
-	# E 两步后用 Esc 取消：什么都不留下
-	main._handle_time_key(_key(KEY_E))
+	# Q 两步后用 Esc 取消：什么都不留下
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	_check(main._scrub_idx == 8 and main._moves_value.text == "9/11", "按两次 E 回到第 8 步（光标 9/11）")
+	_check(main._scrub_idx == 8 and main._moves_value.text == "9/11", "按两次 Q 回到第 8 步（光标 9/11）")
 	main._handle_time_key(_key(KEY_ESCAPE))
 	await process_frame
 	_check(main._view == 0 and main._remnants.is_empty() and main._history.nodes.size() == 11, "Esc 取消回溯：不产生旧我、不建节点")
@@ -760,20 +760,20 @@ func _test_time_flow() -> void:
 	await process_frame
 	_check(main._view == 1 and main._scrub_idx == 10 and main._time_path.size() == 11, "再次进入时间模式，光标重新从“现在”开始")
 
-	# E 六次回到 A 的第 4 步：只挪光标 + 预览
+	# Q 六次回到 A 的第 4 步：只挪光标 + 预览
 	for i in 6:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
-	_check(main._scrub_idx == 4 and main._moves_value.text == "5/11", "按 6 次 E 回到第 4 步（光标 5/11）")
+	_check(main._scrub_idx == 4 and main._moves_value.text == "5/11", "按 6 次 Q 回到第 4 步（光标 5/11）")
 	_check(main._preview_active() and main._preview_node()["player"] == Vector2i(1, 3), "预览节点是 A 第 4 步的盘面 (1,3)")
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 10, "挪动光标只预览：真实盘面仍是第 10 步")
 	_check(main._history.nodes.size() == 11 and main._remnants.is_empty(), "挪动光标不建节点、不产生旧我")
-	main._handle_time_key(_key(KEY_Q))
-	await process_frame
-	_check(main._scrub_idx == 5 and main._preview_node()["player"] == Vector2i(1, 4), "Q 往后一步：预览第 5 步 (1,4)")
 	main._handle_time_key(_key(KEY_E))
 	await process_frame
-	_check(main._scrub_idx == 4 and main._preview_node()["player"] == Vector2i(1, 3), "再按 E 回到第 4 步")
+	_check(main._scrub_idx == 5 and main._preview_node()["player"] == Vector2i(1, 4), "E 往后一步：预览第 5 步 (1,4)")
+	main._handle_time_key(_key(KEY_Q))
+	await process_frame
+	_check(main._scrub_idx == 4 and main._preview_node()["player"] == Vector2i(1, 3), "再按 Q 回到第 4 步")
 
 	# Enter 确认回溯到第 4 步 → B 从第 4 步分叉，旧路线第 5~10 步打结成 1 号循环旧我
 	main._handle_time_key(_key(KEY_ENTER))
@@ -833,7 +833,7 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 4:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	_check(main._scrub_idx == 9 and main._preview_node()["player"] == Vector2i(6, 2) and main._time_path.size() == 14, "光标退回 B 的第 4 步 (6,2)（路径共 14 个节点，光标第 10 个）")
 	_check(main._sok.player == Vector2i(4, 4) and main._sok.moves == 12, "第二次回溯预览时 B 也仍留在原地 (4,4)")
@@ -889,9 +889,9 @@ func _test_time_flow() -> void:
 	_check(main._history.nodes[1]["player"] == Vector2i(1, 2) and main._history.nodes[3]["player"] == Vector2i(2, 1), "准备：第 1 步 (1,2)、第 3 步 (2,1)")
 	main._on_tab_pressed()
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	_check(main._scrub_idx == 1 and main._preview_node()["player"] == Vector2i(1, 2), "回溯光标停在 A 第 1 步 (1,2)")
 	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 3, "回溯预览时玩家仍留在原地 (2,1)")
@@ -925,7 +925,7 @@ func _test_time_flow() -> void:
 	# 回溯到被推之前：被推后不连续的站位也能正常成环（不相邻的步按“瞬移落点”处理）
 	main._on_tab_pressed()
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	_check(main._scrub_idx == 3 and main._preview_node()["player"] == Vector2i(2, 2), "推动测试：光标停在被推前一步 (2,2)")
 	main._handle_time_key(_key(KEY_ENTER))
@@ -953,9 +953,9 @@ func _test_time_flow() -> void:
 	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "准备：两个箱子原位不动")
 	main._on_tab_pressed()
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	_check(main._scrub_idx == 5 and main._preview_node()["player"] == Vector2i(5, 2), "爆炸测试：光标停在 A 第 5 步 (5,2)")
 	main._handle_time_key(_key(KEY_ENTER))
@@ -992,7 +992,7 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 4:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	_check(main._scrub_idx == 0 and main._moves_value.text == "1/5", "挤爆测试：光标能一直退到第 0 步（1/5）")
 	_check(main._preview_active() and main._preview_node()["player"] == Vector2i(2, 2) and int(main._preview_node()["moves"]) == 0, "挤爆测试：第 0 步预览是开局盘面")
@@ -1030,7 +1030,7 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 3:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	_check(main._scrub_idx == 0 and main._preview_node()["boxes"] == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "站箱子测试：光标退到第 0 步，开局箱子在 (3,2)")
 	_check(main._preview_stands_on_box(), "站箱子测试：第 0 步箱子正压在玩家脚下 → 标为会站在箱子上")
@@ -1067,14 +1067,14 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 2:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	_check(main._scrub_idx == 1 and not main._preview_stands_on_box(), "可停测试：第 1 步玩家在 (3,2)，那一步的箱子在 (4,2)，脚下没有箱子")
 	_check(main._sok.box_index_at(Vector2i(3, 2)) == -1 and main._sok.boxes == ([Vector2i(5, 2), Vector2i(3, 3)] as Array[Vector2i]), "可停测试：第 1 步的预览里 (3,2) 没有箱子")
-	main._handle_time_key(_key(KEY_Q))
+	main._handle_time_key(_key(KEY_E))
 	await process_frame
 	_check(main._scrub_idx == 2 and not main._preview_stands_on_box(), "可停测试：光标可以往后走到第 2 步，同样不压脚")
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	_check(main._scrub_idx == 1 and not main._preview_stands_on_box(), "可停测试：回到第 1 步")
 	main._handle_time_key(_key(KEY_ENTER))
@@ -1097,7 +1097,7 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 6:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
@@ -1133,7 +1133,7 @@ func _test_time_flow() -> void:
 	main._on_tab_pressed()
 	await process_frame
 	for i in 6:
-		main._handle_time_key(_key(KEY_E))
+		main._handle_time_key(_key(KEY_Q))
 		await process_frame
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
@@ -1216,7 +1216,7 @@ func _test_tutorial_hints() -> void:
 	_check(main._tutorial_title.text == "时间回溯" and main._tutorial_sub.text.find("关卡不可能完成") != -1, "第 4 关教学窗：标题「时间回溯」、副标题「关卡不可能完成？」")
 	_check(main._tutorial_key_cap.text == "Tab" and main._tutorial_key_text.text.find("滚轮") != -1, "第 4 关教学窗：键帽 Tab、按键标签说明 Q/E/滚轮")
 	_check(main._tutorial_body.text.find("Tab") != -1 and main._tutorial_body.text.find("回溯") != -1, "教学悬浮窗提示玩家可以按 Tab 回溯时间")
-	_check(main._tutorial_body.text.find("Q / E / 鼠标滚轮沿时间移动") != -1 and main._tutorial_body.text.find("Enter 或空格确认") != -1, "教学悬浮窗说明 Q / E / 滚轮 / Enter / 空格的操作")
+	_check(main._tutorial_body.text.find("Q 向过去") != -1 and main._tutorial_body.text.find("E 向未来") != -1 and main._tutorial_body.text.find("Enter 或空格确认") != -1, "教学悬浮窗说明 Q 过去 / E 未来 / Enter 空格确认的操作")
 	_check(main._tutorial_body.text.find("所有物体会回到那一步") != -1 and main._tutorial_body.text.find("留在原地") != -1, "教学悬浮窗说明所有物体回到那一步、只有玩家留在原地")
 	_check(main._tutorial_body.text.find("记录") != -1 and main._tutorial_body.text.find("沿旧路跟一步") != -1, "教学悬浮窗说明走过的那段路变成记录、每走一步跟一步")
 	_check(main._tutorial_body.text.find("站在那只箱子上") != -1 and main._tutorial_body.text.find("压在你脚下") != -1 and main._tutorial_body.text.find("箱子留在原地") != -1, "教学悬浮窗说明回溯时若箱子压在脚下会站在箱子上（再走一步就下来，箱子留在原地）")
@@ -1379,10 +1379,10 @@ func _test_space_confirm() -> void:
 	await process_frame
 	main._handle_time_key(_key(KEY_SPACE))
 	await process_frame
-	_check(main._view == 1 and main._remnants.is_empty() and main._toast_text.find("先按 E") != -1, "光标在现在时按空格不会回溯，只提示先回到更早")
-	main._handle_time_key(_key(KEY_E))
+	_check(main._view == 1 and main._remnants.is_empty() and main._toast_text.find("先按 Q") != -1, "光标在现在时按空格不会回溯，只提示先回到更早")
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	_check(main._scrub_idx == 1, "按两次 E 光标退回第 1 步")
 	main._handle_time_key(_key(KEY_SPACE))
@@ -1397,7 +1397,7 @@ func _test_space_confirm() -> void:
 	# 2) 时间模式：空格连发（echo）不重复确认
 	main._on_tab_pressed()
 	await process_frame
-	main._handle_time_key(_key(KEY_E))
+	main._handle_time_key(_key(KEY_Q))
 	await process_frame
 	var echo_ev := _key(KEY_SPACE)
 	echo_ev.echo = true
@@ -1680,8 +1680,8 @@ func _test_tree_view() -> void:
 	_check(root_pos.x < cur_pos.x, "根节点在最左、新节点向右生长")
 	_check(main._tree_cam == cur_pos, "进入时视角自动居中到当前节点")
 	# E：光标退一步（仍在树视图内）
-	main._handle_tree_key(_key(KEY_E))
-	_check(main._scrub_idx == 9 and main._view == main.VIEW_TREE, "树视图内 E 把光标退到第 9 步")
+	main._handle_tree_key(_key(KEY_Q))
+	_check(main._scrub_idx == 9 and main._view == main.VIEW_TREE, "树视图内 Q 把光标退到第 9 步")
 	# 拖动平移：按下 → 移动 → 相机变化；松开
 	var press := InputEventMouseButton.new()
 	press.button_index = MOUSE_BUTTON_LEFT
@@ -1699,7 +1699,16 @@ func _test_tree_view() -> void:
 	release.position = Vector2(520, 420)
 	main._unhandled_input(release)
 	_check(not main._tree_dragging, "松开左键结束拖动")
-	# 点击时间线节点 1（不拖动）：光标选中到该节点
+	# 滚轮缩放（放在点击之前：点击现在会让世界直接跳转、离开树视图）
+	var z0: float = main._tree_zoom
+	main._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
+	_check(main._tree_zoom > z0, "树视图滚轮向上放大")
+	# Esc 返回时间模式（光标保留），再按 X 回树
+	main._handle_tree_key(_key(KEY_ESCAPE))
+	_check(main._view == main.VIEW_TIME and main._scrub_idx == 9, "Esc 返回时间模式且光标保持")
+	main._handle_time_key(_key(KEY_X))
+	_check(main._view == main.VIEW_TREE, "再次按 X 进入时间之树")
+	# 点击时间线节点 1（不拖动）：世界直接跳转到那个时间点，自动回主视角
 	var target: Vector2 = main._tree_to_screen(main._tree_pos[1], main.get_viewport_rect().size)
 	var press2 := InputEventMouseButton.new()
 	press2.button_index = MOUSE_BUTTON_LEFT
@@ -1711,20 +1720,8 @@ func _test_tree_view() -> void:
 	release2.pressed = false
 	release2.position = target
 	main._unhandled_input(release2)
-	_check(main._scrub_idx == 1, "点击时间线节点把光标选中到该节点（第 1 步）")
-	# 滚轮缩放
-	var z0: float = main._tree_zoom
-	main._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
-	_check(main._tree_zoom > z0, "树视图滚轮向上放大")
-	# Esc 返回时间模式（光标保留）
-	main._handle_tree_key(_key(KEY_ESCAPE))
-	_check(main._view == main.VIEW_TIME and main._scrub_idx == 1, "Esc 返回时间模式且光标保持")
-	# 再按 X 进入 → Enter 确认回溯 → 自动回主视角
-	main._handle_time_key(_key(KEY_X))
-	_check(main._view == main.VIEW_TREE, "再次按 X 进入时间之树")
-	main._handle_tree_key(_key(KEY_ENTER))
-	_check(main._view == main.VIEW_NORMAL, "确认回溯后自动回到主视角")
-	_check(main._remnants.size() == 1, "回溯生成 1 条循环旧我")
+	_check(main._view == main.VIEW_NORMAL and main._scrub_idx == 0, "点击节点直接跳转到那个时间点并自动回主视角（光标重置）")
+	_check(main._remnants.size() == 1, "点击跳转生成 1 条循环旧我")
 	_check(main._sok.moves == 1, "世界回到第 1 步（moves=1）")
 	# 回溯后再次进入树视图：被放弃的旧分支（游离链）也要出现在树里
 	main._on_tab_pressed()
@@ -1743,6 +1740,15 @@ func _test_tree_view() -> void:
 			has_orphan = true
 	_check(has_orphan, "准备：确实存在被放弃的旧分支节点")
 	_check(orphan_linked, "旧分支链头在布局中挂回分叉点（时间条/连线可见）")
+	# 子树时间指示：旧分支上与当前时间同深度的节点被收集出来，供正三角标注
+	var tri_nodes: Array = main._tree_subtree_time_nodes()
+	_check(tri_nodes.size() >= 1, "子树时间指示：至少一条旧分支上找到与当前时间对应的节点")
+	var now_depth: int = int(main._history.nodes[main._history.current]["depth"])
+	var tri_ok: bool = true
+	for tn in tri_nodes:
+		if int(main._history.nodes[int(tn)]["depth"]) != now_depth or (main._time_path as Array).has(int(tn)):
+			tri_ok = false
+	_check(tri_ok, "三角形指示的节点深度等于当前时间、且都在被放弃的旧分支上")
 	main.queue_free()
 	await process_frame
 	await process_frame
