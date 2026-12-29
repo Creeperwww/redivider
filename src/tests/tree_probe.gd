@@ -64,8 +64,19 @@ func _run() -> void:
 	await _frames(5)
 	main._handle_time_key(_key(KEY_X))
 	await _frames(8)
-	main._handle_tree_key(_key(KEY_Q))
-	await _frames(6)
+	# 点击旧时间线上的早期节点：光标跳过去，盘面预览同步切换（透过遮罩可见）
+	var click_target: Vector2 = main._tree_to_screen(main._tree_pos[2], main.get_viewport_rect().size)
+	var cp := InputEventMouseButton.new()
+	cp.button_index = MOUSE_BUTTON_LEFT
+	cp.pressed = true
+	cp.position = click_target
+	main._unhandled_input(cp)
+	var cr := InputEventMouseButton.new()
+	cr.button_index = MOUSE_BUTTON_LEFT
+	cr.pressed = false
+	cr.position = click_target
+	main._unhandled_input(cr)
+	await _frames(8)
 	# 直接截一帧（write-movie 在 4.8 headless 下崩溃，改用 viewport 截图）
 	var img: Image = root.get_viewport().get_texture().get_image()
 	img.save_png(ProjectSettings.globalize_path("res://../shots/tree_view/tree.png"))

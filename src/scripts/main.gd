@@ -1074,8 +1074,9 @@ func _scrub_time(delta: int) -> void:
 
 
 ## 光标是否停在“过去”的某一步上（此时盘面画的是历史预览）。
+## 时间模式与时间之树（时间模式的子功能）都生效：树视图下透过遮罩的盘面也同步预览光标所在时间。
 func _preview_active() -> bool:
-	return _view == VIEW_TIME and not _time_path.is_empty() and _scrub_idx < _time_path.size() - 1
+	return (_view == VIEW_TIME or _view == VIEW_TREE) and not _time_path.is_empty() and _scrub_idx < _time_path.size() - 1
 
 
 ## 光标所在的历史节点。
@@ -2080,9 +2081,9 @@ func _draw_time_banner() -> void:
 	var on_box: bool = _preview_stands_on_box()
 	var txt: String
 	if on_box:
-		txt = "回溯预览 · 第 %d 步 / 共 %d 步 · 有箱子在你脚下：确认回溯后你会站在箱子上（再走一步就下来）　　E / ↑滚轮 更早　Q / ↓滚轮 往后　Enter / 空格 确认回溯　Esc 取消" % [_scrub_idx, steps]
+		txt = "回溯预览 · 第 %d 步 / 共 %d 步 · 有箱子在你脚下：确认回溯后你会站在箱子上（再走一步就下来）　　Q / ↑滚轮 更早　E / ↓滚轮 往后　Enter / 空格 确认回溯　Esc 取消" % [_scrub_idx, steps]
 	elif pre:
-		txt = "回溯预览 · 第 %d 步 / 共 %d 步（世界回到这一步，你留在原地）　　E / ↑滚轮 更早　Q / ↓滚轮 往后　Enter / 空格 确认回溯　Esc 取消" % [_scrub_idx, steps]
+		txt = "回溯预览 · 第 %d 步 / 共 %d 步（世界回到这一步，你留在原地）　　Q / ↑滚轮 更早　E / ↓滚轮 往后　Enter / 空格 确认回溯　Esc 取消" % [_scrub_idx, steps]
 	else:
 		txt = "时间模式 · 现在（第 %d 步 / 共 %d 步）　按 Q 或上下滚轮回到更早的某一步，再按 Enter / 空格 确认回溯" % [steps, steps]
 	var fsz: int = 15

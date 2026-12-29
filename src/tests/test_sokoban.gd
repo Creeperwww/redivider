@@ -1721,6 +1721,7 @@ func _test_tree_view() -> void:
 	release2.position = target
 	main._unhandled_input(release2)
 	_check(main._view == main.VIEW_TREE and main._scrub_idx == 1, "点击节点把光标快速选到该步（不自动跳转，留在树视图）")
+	_check(main._preview_active() and main._preview_node()["id"] == 1, "点击后盘面预览同步切换到那个时间点（预览指向被点节点）")
 	_check(main._remnants.size() == 0, "点击只是选光标，世界尚未回溯（无循环旧我）")
 	# Enter 确认后才真正跳转，并自动回主视角
 	main._handle_tree_key(_key(KEY_ENTER))
