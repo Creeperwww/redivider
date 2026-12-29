@@ -465,7 +465,7 @@ func _handle_key(event: InputEventKey) -> void:
 ## 时间模式：方向键失效；Q 往左回到更早一步、E 往右去未来一步（只移动光标预览），Enter / 空格确认回溯到光标处，Esc / Tab 返回。
 func _handle_time_key(event: InputEventKey) -> void:
 	match event.keycode:
-		KEY_TAB, KEY_ESCAPE:
+		KEY_TAB, KEY_ESCAPE, KEY_C:
 			if not event.echo:
 				_exit_time_mode()
 		KEY_Q:
@@ -633,7 +633,7 @@ func _tree_click(screen_pos: Vector2) -> void:
 
 func _handle_tree_key(event: InputEventKey) -> void:
 	match event.keycode:
-		KEY_X, KEY_ESCAPE, KEY_TAB:
+		KEY_X, KEY_ESCAPE, KEY_TAB, KEY_C:
 			if not event.echo:
 				_exit_tree_view()
 		KEY_Q, KEY_LEFT, KEY_A:

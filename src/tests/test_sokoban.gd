@@ -1246,9 +1246,9 @@ func _test_tutorial_hints() -> void:
 	main._handle_key(_key(KEY_C))
 	await process_frame
 	_check(main._view == 1, "第 4 关：按 C 也能进入时间模式（Tab 的替代键）")
-	main._handle_time_key(_key(KEY_ESCAPE))
+	main._handle_time_key(_key(KEY_C))
 	await process_frame
-	_check(main._view == 0, "C 进入后同样用 Esc 退出时间模式")
+	_check(main._view == 0, "时间模式里按 C 也能退出（C 与 Tab 开关对称）")
 	# 重新进入第 4 关会再次弹出；Esc 也能关
 	main._on_level_selected(3)
 	await process_frame
