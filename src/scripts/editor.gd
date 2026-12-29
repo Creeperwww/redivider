@@ -134,8 +134,8 @@ var _hover_grip: String = ""
 var _levels_path: String = CustomLevelsScript.SAVE_PATH
 
 # ---- 界面 ----
-var _ui_font: SystemFont
-var _bold_font: SystemFont
+var _ui_font: Font
+var _bold_font: Font
 var _theme: Theme
 var _hud_ui: Control
 var _size_label: Label
@@ -738,15 +738,9 @@ func _process(delta: float) -> void:
 # =====================================================================
 
 func _build_ui() -> void:
-	_ui_font = SystemFont.new()
-	_ui_font.font_names = PackedStringArray([
-		"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
-		"Source Han Sans SC", "SimHei", "WenQuanYi Micro Hei", "sans-serif",
-	])
-	_ui_font.font_weight = 500
-	_bold_font = SystemFont.new()
-	_bold_font.font_names = _ui_font.font_names
-	_bold_font.font_weight = 800
+	# 嵌入式中文字体（与 main.gd 相同的 Noto Sans SC 子集）：Web 版无法读系统字体。
+	_ui_font = preload("res://fonts/NotoSansSC-Regular-subset.ttf")
+	_bold_font = preload("res://fonts/NotoSansSC-Bold-subset.ttf")
 	_theme = Theme.new()
 	_theme.default_font = _ui_font
 	_theme.default_font_size = 18

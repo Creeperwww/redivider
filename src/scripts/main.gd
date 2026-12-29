@@ -139,8 +139,8 @@ var _drag_active: bool = false
 var _drag_start: Vector2 = Vector2.ZERO
 
 # ---- 界面 ----
-var _ui_font: SystemFont
-var _bold_font: SystemFont
+var _ui_font: Font
+var _bold_font: Font
 var _theme: Theme
 var _hud_ui: Control
 var _overlay_ui: Control
@@ -1118,16 +1118,10 @@ func _spawn_blast(cell: Vector2i, delay: float = 0.0) -> void:
 # =====================================================================
 
 func _build_hud() -> void:
-	_ui_font = SystemFont.new()
-	_ui_font.font_names = PackedStringArray([
-		"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC",
-		"Source Han Sans SC", "SimHei", "WenQuanYi Micro Hei", "sans-serif",
-	])
-	_ui_font.font_weight = 500
-
-	_bold_font = SystemFont.new()
-	_bold_font.font_names = _ui_font.font_names
-	_bold_font.font_weight = 800
+	# 嵌入式中文字体（Noto Sans SC 按需裁剪子集）：桌面版可以读系统字体，但 Web 版
+	# 浏览器不允许访问系统字体、Godot 导出也不内置中文字形，会显示缺字方框，必须打包字体。
+	_ui_font = preload("res://fonts/NotoSansSC-Regular-subset.ttf")
+	_bold_font = preload("res://fonts/NotoSansSC-Bold-subset.ttf")
 
 	_theme = Theme.new()
 	_theme.default_font = _ui_font
