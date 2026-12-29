@@ -493,7 +493,7 @@ func _handle_time_key(event: InputEventKey) -> void:
 ## —— 时间之树视图 ——
 ## 在时间回溯模式按 X 进入：整棵历史树横向铺开（根在最左、新节点向右生长），
 ## 进入时视角自动居中到当前节点；可拖动平移、滚轮缩放；Q / ← 过去、E / → 未来移动光标、
-## 点击节点直接让世界跳转到那个时间点；Enter / 空格确认回溯（成功后自动回到主视角棋盘）。
+## 点击节点把光标快速选到那一步（省去连按 Q / E，仍需确认）；Enter / 空格确认回溯（成功后自动回到主视角棋盘）。
 
 func _enter_tree_view() -> void:
 	if _view != VIEW_TIME or _time_path.is_empty():
@@ -507,7 +507,7 @@ func _enter_tree_view() -> void:
 	_tree_dragging = false
 	_view = VIEW_TREE
 	_refresh_hud()
-	_flash_msg("时间之树：拖动平移 · 滚轮缩放 · 点击节点直接跳转到那个时间点；Q / ← 过去、E / → 未来，Enter / 空格确认回溯后回到棋盘；X / Esc 返回", Color("#8fe0bd"), 4.0)
+	_flash_msg("时间之树：拖动平移 · 滚轮缩放 · 点击节点快速选到那一步；Q / ← 过去、E / → 未来，选好后按 Enter / 空格确认回溯；X / Esc 返回", Color("#8fe0bd"), 4.0)
 	queue_redraw()
 
 
@@ -610,15 +610,15 @@ func _tree_node_at(screen_pos: Vector2) -> int:
 	return near
 
 
-## 点击节点：直接让世界跳转到那个时间点（只能沿当前时间线点；废弃的旧分支会提示）。
-## 点过去的时间点 = 设好光标并立刻确认回溯（世界跳转、自动回主视角）；点“现在”只把光标挪过去。
+## 点击节点：把回溯光标快速选到那一步（省去连按 Q / E 的第二种跳时间方法），仍需 Enter / 空格确认才真正回溯。
+## 点“现在”只把光标挪过去，不做无意义的分叉。
 func _tree_click(screen_pos: Vector2) -> void:
 	var id: int = _tree_node_at(screen_pos)
 	if id < 0:
 		return
 	var idx: int = _time_path.find(id)
 	if idx == -1:
-		_flash_msg("这个节点在被放弃的旧时间线上：跳转只能沿当前时间线（亮色的那条）选取", Color("#ffcf80"), 2.6)
+		_flash_msg("这个节点在被放弃的旧时间线上：光标只能沿当前时间线（亮色的那条）选取", Color("#ffcf80"), 2.6)
 		return
 	_scrub_wheel_accum = 0.0
 	_scrub_idx = idx
@@ -627,7 +627,8 @@ func _tree_click(screen_pos: Vector2) -> void:
 		# 点的是“现在”：光标挪过去即可，不用分叉
 		queue_redraw()
 		return
-	_confirm_time_jump()
+	_flash_msg("光标已跳到第 %d 步：按 Enter / 空格 确认回溯到这里" % int(_history.nodes[id]["depth"]), Color("#8fe0bd"), 2.6)
+	queue_redraw()
 
 
 func _handle_tree_key(event: InputEventKey) -> void:
@@ -2236,7 +2237,7 @@ func _tree_subtree_time_nodes() -> Array[int]:
 func _draw_tree_banner(vs: Vector2) -> void:
 	var steps: int = maxi(_time_path.size() - 1, 0)
 	var cursor_depth: int = int(_history.nodes[_time_path[clampi(_scrub_idx, 0, _time_path.size() - 1)]]["depth"])
-	var txt: String = "时间之树 · %d 个节点，光标在第 %d / %d 步　　拖动 平移 · 滚轮 缩放 · 点击节点 直接跳转　　Q / ← 过去 · E / → 未来　Enter / 空格 确认回溯　X / Esc 返回" % [_tree_pos.size(), cursor_depth, steps]
+	var txt: String = "时间之树 · %d 个节点，光标在第 %d / %d 步　　拖动 平移 · 滚轮 缩放 · 点击节点 选光标　　Q / ← 过去 · E / → 未来　Enter / 空格 确认回溯　X / Esc 返回" % [_tree_pos.size(), cursor_depth, steps]
 	var fsz: int = 15
 	var tw: Vector2 = _bold_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
 	var w: float = minf(tw.x + 44.0, vs.x - 32.0)

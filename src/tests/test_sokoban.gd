@@ -1708,7 +1708,7 @@ func _test_tree_view() -> void:
 	_check(main._view == main.VIEW_TIME and main._scrub_idx == 9, "Esc 返回时间模式且光标保持")
 	main._handle_time_key(_key(KEY_X))
 	_check(main._view == main.VIEW_TREE, "再次按 X 进入时间之树")
-	# 点击时间线节点 1（不拖动）：世界直接跳转到那个时间点，自动回主视角
+	# 点击时间线节点 1（不拖动）：光标快速选到该节点，但仍在树视图、不自动跳转
 	var target: Vector2 = main._tree_to_screen(main._tree_pos[1], main.get_viewport_rect().size)
 	var press2 := InputEventMouseButton.new()
 	press2.button_index = MOUSE_BUTTON_LEFT
@@ -1720,8 +1720,12 @@ func _test_tree_view() -> void:
 	release2.pressed = false
 	release2.position = target
 	main._unhandled_input(release2)
-	_check(main._view == main.VIEW_NORMAL and main._scrub_idx == 0, "点击节点直接跳转到那个时间点并自动回主视角（光标重置）")
-	_check(main._remnants.size() == 1, "点击跳转生成 1 条循环旧我")
+	_check(main._view == main.VIEW_TREE and main._scrub_idx == 1, "点击节点把光标快速选到该步（不自动跳转，留在树视图）")
+	_check(main._remnants.size() == 0, "点击只是选光标，世界尚未回溯（无循环旧我）")
+	# Enter 确认后才真正跳转，并自动回主视角
+	main._handle_tree_key(_key(KEY_ENTER))
+	_check(main._view == main.VIEW_NORMAL, "点击选光标后按 Enter 确认，自动回主视角")
+	_check(main._remnants.size() == 1, "确认后生成 1 条循环旧我")
 	_check(main._sok.moves == 1, "世界回到第 1 步（moves=1）")
 	# 回溯后再次进入树视图：被放弃的旧分支（游离链）也要出现在树里
 	main._on_tab_pressed()
