@@ -45,7 +45,7 @@ const VIEW_TREE := 2
 # ---- 时间之树布局 ----
 ## 树坐标：x = 深度（越晚越大，向右生长），y = 分支叶子带（上下错开分支）
 const TREE_X_GAP := 54.0
-const TREE_Y_GAP := TREE_X_GAP * 0.75
+const TREE_Y_GAP := TREE_X_GAP
 const TREE_NODE_R := 9.0
 const TREE_ZOOM_MIN := 0.3
 const TREE_ZOOM_MAX := 2.6
@@ -2012,12 +2012,12 @@ func _draw() -> void:
 	_draw_background(vs)
 	if _sok == null:
 		return
+	_draw_board()
 	if _view == VIEW_TREE:
 		_draw_tree_view(vs)
 		_draw_tree_banner(vs)
 		_draw_toast()
 		return
-	_draw_board()
 	if _view == VIEW_TIME:
 		_draw_time_banner()
 	if _confetti_active:
@@ -2055,6 +2055,8 @@ func _draw_time_banner() -> void:
 func _draw_tree_view(vs: Vector2) -> void:
 	if _tree_pos.is_empty():
 		return
+	# 半透明遮罩：时间之树像蒙在盘面上的一层薄纱，棋盘隐约可见
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.03, 0.07, 0.14, 0.62))
 	var path_set := {}
 	for nid in _time_path:
 		path_set[int(nid)] = true
