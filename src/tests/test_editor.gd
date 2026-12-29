@@ -685,7 +685,7 @@ func _test_editor_save_load() -> void:
 	EditorStateScript.open_name = "物归原位"
 	EditorStateScript.has_open = false
 	var ed: Node = await _spawn_editor()
-	_check(ed._cols == 10 and ed._rows == 5, "从游戏带入的关卡按原尺寸载入（第 4 关 10 × 5）")
+	_check(ed._cols == 8 and ed._rows == 5, "从游戏带入的关卡按原尺寸载入（第 4 关 8 × 5）")
 	_check(ed._name_edit.text == "物归原位", "进入编辑器时带入关卡名")
 	_check(ed._to_rows() == LevelsScript.LIST[3]["rows"], "带进来的盘面导出后与原关卡一致")
 

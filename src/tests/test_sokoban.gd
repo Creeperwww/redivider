@@ -1214,7 +1214,7 @@ func _test_tutorial_hints() -> void:
 	await process_frame
 	_check(main._level_index == 3 and main._overlay_mode == "tutorial" and main._tutorial_panel.visible and main._dim.visible, "第 4 关：弹出时间回溯教学悬浮窗")
 	_check(main._tutorial_title.text == "时间回溯" and main._tutorial_sub.text.find("关卡不可能完成") != -1, "第 4 关教学窗：标题「时间回溯」、副标题「关卡不可能完成？」")
-	_check(main._tutorial_key_cap.text == "Tab" and main._tutorial_key_text.text.find("滚轮") != -1, "第 4 关教学窗：键帽 Tab、按键标签说明 Q/E/滚轮")
+	_check(main._tutorial_key_cap.text == "Tab / C" and main._tutorial_key_text.text.find("滚轮") != -1, "第 4 关教学窗：键帽 Tab / C、按键标签说明 Q/E/滚轮")
 	_check(main._tutorial_body.text.find("Tab") != -1 and main._tutorial_body.text.find("回溯") != -1, "教学悬浮窗提示玩家可以按 Tab 回溯时间")
 	_check(main._tutorial_body.text.find("Q 向过去") != -1 and main._tutorial_body.text.find("E 向未来") != -1 and main._tutorial_body.text.find("Enter 或空格确认") != -1, "教学悬浮窗说明 Q 过去 / E 未来 / Enter 空格确认的操作")
 	_check(main._tutorial_body.text.find("所有物体会回到那一步") != -1 and main._tutorial_body.text.find("留在原地") != -1, "教学悬浮窗说明所有物体回到那一步、只有玩家留在原地")
@@ -1225,7 +1225,7 @@ func _test_tutorial_hints() -> void:
 	# 教学窗打开时不能走动
 	main._input_dir(Sokoban.UP)
 	await process_frame
-	_check(main._sok.moves == 0 and main._sok.player == Vector2i(2, 2), "教学悬浮窗打开时方向键不能走动")
+	_check(main._sok.moves == 0 and main._sok.player == Vector2i(1, 2), "教学悬浮窗打开时方向键不能走动（第 4 关玩家在 (1,2)）")
 	main._do_move(Sokoban.UP)
 	await process_frame
 	_check(main._sok.moves == 0, "教学悬浮窗打开时 _do_move 也不生效")
@@ -1242,6 +1242,13 @@ func _test_tutorial_hints() -> void:
 	main._handle_time_key(_key(KEY_ESCAPE))
 	await process_frame
 	_check(main._view == 0, "Esc 退出时间模式")
+	# 网页上 Tab 会被浏览器抢走：按 C 也能进入时间模式
+	main._handle_key(_key(KEY_C))
+	await process_frame
+	_check(main._view == 1, "第 4 关：按 C 也能进入时间模式（Tab 的替代键）")
+	main._handle_time_key(_key(KEY_ESCAPE))
+	await process_frame
+	_check(main._view == 0, "C 进入后同样用 Esc 退出时间模式")
 	# 重新进入第 4 关会再次弹出；Esc 也能关
 	main._on_level_selected(3)
 	await process_frame

@@ -19,7 +19,7 @@ const BOTTOM_H := 58.0
 ## 第 4 关（下标 3）讲回溯操作，第 5 关（下标 4）讲“因果效应”：平时一次只能推 1 个箱子，回溯后的记录不看阻挡、连锁推动。
 const TUTORIAL_BACKTRACK_LEVEL := 3
 const TUTORIAL_CAUSAL_LEVEL := 4
-const TUTORIAL_BACKTRACK_BODY := "按 Tab 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n走过的那段路会变成记录，之后你每走一步，\n它就沿旧路跟一步，还能替你推动挡路的箱子和自己。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
+const TUTORIAL_BACKTRACK_BODY := "按 Tab 或 C 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n走过的那段路会变成记录，之后你每走一步，\n它就沿旧路跟一步，还能替你推动挡路的箱子和自己。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
 const TUTORIAL_CAUSAL_BODY := "平时你一次只能推动 1 个箱子，两个箱子连在一起就推不动。\n但记录是历史的回声：它沿旧路向前、不看前方阻挡——\n由于因果效应，前面叠着几个箱子、还是你自己，都会被它连锁推走。\n箱子被顶到墙上会爆炸，你被顶到墙上爆炸则失败。"
 const MOVE_TIME := 0.085
 ## 玩家走完一步后，循环旧我（副本）起身跟步前的停顿：留出这段延迟，能一眼看清“先玩家、后副本”。
@@ -407,11 +407,11 @@ func _handle_key(event: InputEventKey) -> void:
 					_on_win_primary()
 				elif _overlay_mode == "tutorial":
 					_close_overlay()
-			KEY_TAB:
+			KEY_TAB, KEY_C:
 				if event.echo:
 					return
 				if _overlay_mode == "tutorial":
-					# 教学窗里直接按 Tab：关掉教学窗并尝试进入时间回溯
+					# 教学窗里直接按 Tab / C：关掉教学窗并尝试进入时间回溯
 					_close_overlay()
 					_on_tab_pressed()
 			_:
@@ -444,7 +444,7 @@ func _handle_key(event: InputEventKey) -> void:
 		KEY_N:
 			if not event.echo:
 				_on_next()
-		KEY_TAB:
+		KEY_TAB, KEY_C:
 			if not event.echo:
 				_on_tab_pressed()
 		KEY_ESCAPE:
@@ -1667,7 +1667,7 @@ func _build_overlay() -> void:
 	key_cap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	key_cap.add_theme_stylebox_override("panel", _panel_style(Color("#22344f"), 1.0, 10, Color("#7fc7e6"), 2, 16, 4))
 	key_row.add_child(key_cap)
-	_tutorial_key_cap = _make_label("Tab", 24, Color("#c9f1ff"), true)
+	_tutorial_key_cap = _make_label("Tab / C", 24, Color("#c9f1ff"), true)
 	key_cap.add_child(_tutorial_key_cap)
 	_tutorial_key_text = _make_label("回溯时间", 22, C_TEXT, true)
 	key_row.add_child(_tutorial_key_text)
@@ -1698,7 +1698,7 @@ func _open_tutorial(level_index: int) -> void:
 	else:
 		_tutorial_title.text = "时间回溯"
 		_tutorial_sub.text = "关卡不可能完成？"
-		_tutorial_key_cap.text = "Tab"
+		_tutorial_key_cap.text = "Tab / C"
 		_tutorial_key_text.text = "Q 过去 · E 未来 · 滚轮"
 		_tutorial_body.text = TUTORIAL_BACKTRACK_BODY
 	_overlay_mode = "tutorial"
