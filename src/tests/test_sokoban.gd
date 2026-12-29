@@ -120,6 +120,8 @@ func _run() -> void:
 	await _test_space_confirm()
 	print("== 14. 单向门（格子边界上的边门）：只能顺着箭头方向跨过那条边，反向相当于墙 ==")
 	_test_one_way_door()
+	print("== 15. 时间之树视图：X 进入 / 拖动缩放 / 点击选光标 / 确认后自动回主视角 ==")
+	await _test_tree_view()
 	print("---- 共 %d 项检查，失败 %d 项 ----" % [_checks, _fails])
 	quit(1 if _fails > 0 else 0)
 
@@ -1658,3 +1660,77 @@ func _test_one_way_door() -> void:
 	_check(CL.rows_to_text(rows_ok) == "######\n#@$. #\n#  E #\n######", "rows_to_text：没有门时不追加门段落")
 	_check(CL.rows_to_text(rows_ok, [[2, 1, 0, -1, 0]]).ends_with("\n3,1,<"), "rows_to_text：朝左的门尾格在右侧 (3,1)")
 	_check(CL.rows_to_text(rows_ok, [[1, 1, 1, 0, -1]]).ends_with("\n1,2,^"), "rows_to_text：朝上的门尾格在下方 (1,2)")
+
+
+## —— 15. 时间之树视图：时间模式按 X 进入，根在左向右生长、视角自动居中、
+##    拖动平移 / 滚轮缩放 / 点击节点选光标，Enter 确认回溯后自动回到主视角 ——
+func _test_tree_view() -> void:
+	var main: Node = await _spawn_custom(TIMEFLOW_TEST_ROWS)
+	await _walk(main, [Sokoban.UP, Sokoban.LEFT, Sokoban.DOWN, Sokoban.DOWN, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.UP])
+	_check(main._history.nodes.size() == 11 and main._history.current == 10, "准备：走 10 步后历史树有 11 个节点")
+	# Tab 进时间模式 → X 进树视图
+	main._on_tab_pressed()
+	await process_frame
+	_check(main._view == main.VIEW_TIME, "Tab 进入时间模式")
+	main._handle_time_key(_key(KEY_X))
+	_check(main._view == main.VIEW_TREE, "时间模式按 X 进入时间之树")
+	_check(main._tree_pos.size() == 11, "树布局包含全部 11 个节点")
+	var root_pos: Vector2 = main._tree_pos[0]
+	var cur_pos: Vector2 = main._tree_pos[main._history.current]
+	_check(root_pos.x < cur_pos.x, "根节点在最左、新节点向右生长")
+	_check(main._tree_cam == cur_pos, "进入时视角自动居中到当前节点")
+	# E：光标退一步（仍在树视图内）
+	main._handle_tree_key(_key(KEY_E))
+	_check(main._scrub_idx == 9 and main._view == main.VIEW_TREE, "树视图内 E 把光标退到第 9 步")
+	# 拖动平移：按下 → 移动 → 相机变化；松开
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = Vector2(640, 360)
+	main._unhandled_input(press)
+	var motion := InputEventMouseMotion.new()
+	motion.position = Vector2(640 - 120, 360 + 60)
+	main._unhandled_input(motion)
+	_check(main._tree_moved, "拖动超过阈值后标记为移动")
+	_check(main._tree_cam != main._tree_cam_start, "拖动改变了相机位置")
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = Vector2(520, 420)
+	main._unhandled_input(release)
+	_check(not main._tree_dragging, "松开左键结束拖动")
+	# 点击时间线节点 1（不拖动）：光标选中到该节点
+	var target: Vector2 = main._tree_to_screen(main._tree_pos[1], main.get_viewport_rect().size)
+	var press2 := InputEventMouseButton.new()
+	press2.button_index = MOUSE_BUTTON_LEFT
+	press2.pressed = true
+	press2.position = target
+	main._unhandled_input(press2)
+	var release2 := InputEventMouseButton.new()
+	release2.button_index = MOUSE_BUTTON_LEFT
+	release2.pressed = false
+	release2.position = target
+	main._unhandled_input(release2)
+	_check(main._scrub_idx == 1, "点击时间线节点把光标选中到该节点（第 1 步）")
+	# 滚轮缩放
+	var z0: float = main._tree_zoom
+	main._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
+	_check(main._tree_zoom > z0, "树视图滚轮向上放大")
+	# Esc 返回时间模式（光标保留）
+	main._handle_tree_key(_key(KEY_ESCAPE))
+	_check(main._view == main.VIEW_TIME and main._scrub_idx == 1, "Esc 返回时间模式且光标保持")
+	# 再按 X 进入 → Enter 确认回溯 → 自动回主视角
+	main._handle_time_key(_key(KEY_X))
+	_check(main._view == main.VIEW_TREE, "再次按 X 进入时间之树")
+	main._handle_tree_key(_key(KEY_ENTER))
+	_check(main._view == main.VIEW_NORMAL, "确认回溯后自动回到主视角")
+	_check(main._remnants.size() == 1, "回溯生成 1 条循环旧我")
+	_check(main._sok.moves == 1, "世界回到第 1 步（moves=1）")
+	# 回溯后再次进入树视图：被放弃的旧分支（游离链）也要出现在树里
+	main._on_tab_pressed()
+	await process_frame
+	main._handle_time_key(_key(KEY_X))
+	_check(main._view == main.VIEW_TREE and main._tree_pos.size() == main._history.nodes.size(), "回溯分叉后树视图包含全部节点（含被放弃的旧分支）")
+	main.queue_free()
+	await process_frame
+	await process_frame
