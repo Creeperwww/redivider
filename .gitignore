@@ -1,0 +1,17 @@
+# Godot 缓存
+.godot/
+*.translation
+
+# 构建产物（网页版在根目录，exe 不上传）
+src/build/
+build/
+*.exe
+*.pck
+*.tmp
+
+# 导入缓存（.import 为 Godot 自动生成，可忽略）
+src/**/*.import
+
+# 系统文件
+.DS_Store
+Thumbs.db
