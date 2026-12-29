@@ -1731,6 +1731,18 @@ func _test_tree_view() -> void:
 	await process_frame
 	main._handle_time_key(_key(KEY_X))
 	_check(main._view == main.VIEW_TREE and main._tree_pos.size() == main._history.nodes.size(), "回溯分叉后树视图包含全部节点（含被放弃的旧分支）")
+	# 被摘下的旧分支链头在布局上要挂回它的分叉点父节点（像从树上分支长出）
+	var orphan_linked: bool = true
+	for nid2 in main._history.nodes.size():
+		var pid2: int = int(main._history.nodes[nid2]["parent"])
+		if pid2 >= 0 and int(main._tree_parent.get(nid2, -1)) != pid2:
+			orphan_linked = false
+	var has_orphan: bool = false
+	for nid3 in main._history.nodes.size():
+		if not (main._time_path as Array).has(nid3):
+			has_orphan = true
+	_check(has_orphan, "准备：确实存在被放弃的旧分支节点")
+	_check(orphan_linked, "旧分支链头在布局中挂回分叉点（时间条/连线可见）")
 	main.queue_free()
 	await process_frame
 	await process_frame

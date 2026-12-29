@@ -45,8 +45,8 @@ const VIEW_TREE := 2
 # ---- 时间之树布局 ----
 ## 树坐标：x = 深度（越晚越大，向右生长），y = 分支叶子带（上下错开分支）
 const TREE_X_GAP := 54.0
-const TREE_Y_GAP := 30.0
-const TREE_NODE_R := 7.0
+const TREE_Y_GAP := TREE_X_GAP * 0.75
+const TREE_NODE_R := 9.0
 const TREE_ZOOM_MIN := 0.3
 const TREE_ZOOM_MAX := 2.6
 
@@ -133,6 +133,9 @@ var _scrub_wheel_accum: float = 0.0
 ## —— 时间之树视图 ——
 ## 布局缓存：节点 id -> 树坐标（未缩放；x=深度×间距，y=叶子带）。进入视图时构建一次（树在视图内不会变化）。
 var _tree_pos: Dictionary = {}
+## 布局父指针：节点 id -> 布局上的父节点 id（根为 -1）。按 parent 指针建树，
+## 被回溯摘下的旧分支链头也按它记着的分叉点挂回去——视觉上从分叉点分支长出。
+var _tree_parent: Dictionary = {}
 ## 相机：视口中心指向的树坐标（未缩放）与缩放倍率；玩家可拖动平移、滚轮缩放。
 var _tree_cam: Vector2 = Vector2.ZERO
 var _tree_zoom: float = 1.0
@@ -514,34 +517,37 @@ func _exit_tree_view() -> void:
 
 ## 布局：先递归给每个叶子分配连续的 y 带（分支上下错开），父节点 y 取所有子节点的平均（垂直居中）；
 ## x 一律取深度 × 间距（向右生长）。视图内树不会变化，进入时构建一次即可。
-## 回溯放弃的旧分支已从父节点的 children 里摘除、从根不可达：把每条游离链的链头也当作布局根，
-## 共享同一套叶子带计数，这样整棵历史（含被放弃的旧时间线）都会出现在树视图里。
+## 按 parent 指针建树（parent 指针从不变，摘链只动 children）：被回溯摘下的旧分支链头
+## 记着它的分叉点，于是整棵历史天然是一棵树——旧分支从分叉点分支长出、与时间回溯点相连。
 func _layout_tree() -> void:
 	_tree_pos.clear()
-	var counter: Array = [0]
-	var heads: Array[int] = []
+	_tree_parent.clear()
+	var kids: Dictionary = {}
+	for id in _history.nodes.size():
+		kids[id] = [] as Array
 	for id in _history.nodes.size():
 		var pid: int = int(_history.nodes[id]["parent"])
-		if pid < 0 or not (_history.nodes[pid]["children"] as Array).has(id):
-			heads.append(id)
-	for h in heads:
-		_assign_tree(h, counter)
+		_tree_parent[id] = pid
+		if pid >= 0:
+			(kids[pid] as Array).append(id)
+	var counter: Array = [0]
+	_assign_tree(0, counter, kids)
 
 
-func _assign_tree(id: int, counter: Array) -> void:
+func _assign_tree(id: int, counter: Array, kids: Dictionary) -> void:
 	var node: Dictionary = _history.nodes[id]
 	var x: float = float(node["depth"]) * TREE_X_GAP
-	var kids: Array = node["children"]
-	if kids.is_empty():
+	var ch: Array = kids[id]
+	if ch.is_empty():
 		_tree_pos[id] = Vector2(x, counter[0] * TREE_Y_GAP)
 		counter[0] += 1
 		return
-	for cid in kids:
-		_assign_tree(int(cid), counter)
+	for cid in ch:
+		_assign_tree(int(cid), counter, kids)
 	var acc: float = 0.0
-	for cid in kids:
+	for cid in ch:
 		acc += _tree_pos[int(cid)].y
-	_tree_pos[id] = Vector2(x, acc / float(kids.size()))
+	_tree_pos[id] = Vector2(x, acc / float(ch.size()))
 
 
 ## 树坐标 → 屏幕坐标（相机指向的点落在画面中央）。
@@ -2057,21 +2063,35 @@ func _draw_tree_view(vs: Vector2) -> void:
 	var line_on := Color(0.62, 0.84, 1.0, 0.85)
 	var line_off := Color(0.29, 0.36, 0.52, 0.5)
 	var line_w: float = maxf(1.5, 3.0 * _tree_zoom)
-	# —— 先画边（父 → 子）——
+	# —— 时间指示条：贯穿上下的竖线，横坐标 = 回溯光标所在的时间（深度）——
+	# 竖直方向永远铺满整屏（拖动/缩放都不影响），只有 x 随光标在时间轴上的位置变化。
+	var cur_id: int = _time_path[clampi(_scrub_idx, 0, _time_path.size() - 1)]
+	var cur_depth: int = int(_history.nodes[cur_id]["depth"])
+	var bar_x: float = (float(cur_depth) * TREE_X_GAP - _tree_cam.x) * _tree_zoom + vs.x * 0.5
+	draw_line(Vector2(bar_x, 0.0), Vector2(bar_x, vs.y), Color(0.55, 0.95, 0.70, 0.08), 7.0, true)
+	draw_line(Vector2(bar_x, 0.0), Vector2(bar_x, vs.y), Color(0.55, 0.95, 0.70, 0.32), 2.0, true)
+	# 条顶的时间标签：光标在“现在”时显示「现在」，否则显示第几步
+	var bar_lbl: String = "现在" if int(cur_id) == _history.current else "第 %d 步" % cur_depth
+	var bl_sz: Vector2 = _bold_font.get_string_size(bar_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13)
+	var bl_x: float = clampf(bar_x, bl_sz.x * 0.5 + 14.0, vs.x - bl_sz.x * 0.5 - 14.0)
+	var bl_rect := Rect2(bl_x - bl_sz.x * 0.5 - 9.0, 72.0, bl_sz.x + 18.0, 22.0)
+	draw_style_box(_sb(Color(0.04, 0.10, 0.09, 0.88), 11, 1, Color(0.55, 0.95, 0.70, 0.5)), bl_rect)
+	draw_string(_bold_font, Vector2(bl_x - bl_sz.x * 0.5, 72.0 + 16.0), bar_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.72, 0.98, 0.82))
+	# —— 先画边（父 → 子；按布局父指针，被摘下的旧分支也连回它的分叉点）——
 	for id in _tree_pos:
-		var node: Dictionary = _history.nodes[id]
-		var pid: int = int(node["parent"])
+		var pid: int = int(_tree_parent.get(id, -1))
 		if pid < 0 or not _tree_pos.has(pid):
-			continue
-		# 被回溯摘除的旧分支链头与原父节点之间的边已经断开，不画
-		if not (_history.nodes[pid]["children"] as Array).has(int(id)):
 			continue
 		var a := _tree_to_screen(_tree_pos[pid], vs)
 		var b := _tree_to_screen(_tree_pos[id], vs)
 		if not (cull.has_point(a) or cull.has_point(b)):
 			continue
 		var on_line: bool = path_set.has(int(id)) and path_set.has(pid)
-		draw_line(a, b, line_on if on_line else line_off, line_w, true)
+		if not (_history.nodes[pid]["children"] as Array).has(int(id)):
+			# 被回溯摘除的旧时间线：虚线连回分叉点——像从树上分出的一根旧枝
+			draw_dashed_line(a, b, line_off, line_w, maxf(5.0, 7.0 * _tree_zoom))
+		else:
+			draw_line(a, b, line_on if on_line else line_off, line_w, true)
 	# —— 再画节点 ——
 	var col_on := Color(0.87, 0.94, 1.0)
 	var col_off := Color(0.36, 0.44, 0.62)
@@ -2134,7 +2154,8 @@ func _draw_tree_banner(vs: Vector2) -> void:
 	var fsz: int = 15
 	var tw: Vector2 = _bold_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
 	var w: float = minf(tw.x + 44.0, vs.x - 32.0)
-	var rect := Rect2(roundf((vs.x - w) * 0.5), 12.0, w, 34.0)
+	# 底部横幅（顶部会被 HUD 面板盖住，Canvas 绘制在 Control 之下）
+	var rect := Rect2(roundf((vs.x - w) * 0.5), vs.y - 12.0 - 34.0, w, 34.0)
 	draw_style_box(_sb(Color(0.05, 0.10, 0.16, 0.90), 17, 1, Color(0.45, 0.70, 0.65, 0.55)), rect)
 	draw_string(_bold_font, Vector2(rect.position.x + 22.0, rect.position.y + 23.0), txt, HORIZONTAL_ALIGNMENT_LEFT, w - 44.0, fsz, Color(0.80, 0.93, 0.90, 0.95))
 
