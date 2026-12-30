@@ -19,6 +19,7 @@ const SOLUTIONS: Array[String] = [
 	"",
 	"",
 	"",
+	"",
 ]
 
 # 纯逻辑测试用的临时地图（和正式关卡无关）
@@ -145,7 +146,7 @@ func _run() -> void:
 
 
 func _test_level_data() -> void:
-	_check(LevelsScript.LIST.size() == 11, "应有 11 关")
+	_check(LevelsScript.LIST.size() == 12, "应有 12 关")
 	_check(SOLUTIONS.size() == LevelsScript.LIST.size(), "参考解法数量应与关卡数一致")
 	_check(LevelsScript.LIST[0]["name"] == "上右下左" and LevelsScript.LIST[1]["name"] == "以下犯上" and LevelsScript.LIST[2]["name"] == "一推到底", "前三关是基础教学：上右下左、以下犯上、一推到底")
 	_check(LevelsScript.LIST[3]["name"] == "无解谜题", "第 4 关是“无解谜题”")
@@ -155,6 +156,7 @@ func _test_level_data() -> void:
 	_check(LevelsScript.LIST[8]["name"] == "同步执行", "第 9 关是“同步执行”")
 	_check(LevelsScript.LIST[9]["name"] == "按钮与门", "第 10 关是“按钮与门”")
 	_check(LevelsScript.LIST[10]["name"] == "似曾相识", "第 11 关是“似曾相识”")
+	_check(LevelsScript.LIST[11]["name"] == "双人舞会", "第 12 关是“双人舞会”")
 	for i in LevelsScript.LIST.size():
 		var rows: Array = LevelsScript.LIST[i]["rows"]
 		var doors: Array = LevelsScript.LIST[i].get("doors", [])
@@ -223,6 +225,20 @@ func _test_level_data() -> void:
 		_check(bool(ls.button_down.get(Vector2i(2, 2), false)), tag + "：开局玩家站在按钮上，按钮被踩下")
 		_check(bool(ls.gate_open.get(Vector2i(5, 1), false)) and bool(ls.gate_open.get(Vector2i(5, 3), false)), tag + "：两扇门都通过电线连到按钮，开局打开")
 		_check(ls.supply_path(Vector2i(5, 1)).size() == 7 and ls.supply_path(Vector2i(5, 3)).size() == 7, tag + "：两扇门到按钮的供电路径各经过 7 个格点")
+	# 第 12 关：8×6，玩家踩按钮、两扇门 (3,4)(4,4) 堵住右侧，箱子 (5,2) 要推到 (6,4)
+	var l12: Dictionary = LevelsScript.LIST[11]
+	var l12r: Array = l12["rows"]
+	_check(l12r.size() == 6 and String(l12r[0]).length() == 8, "第 12 关是 8 列 × 6 行盘面")
+	var l12s: Sokoban = SokobanScript.new()
+	l12s.load_level(l12r, l12.get("doors", []), l12["wires"], l12["buttons"], l12["gates"])
+	_check(l12s.buttons.size() == 1 and l12s.buttons.has(Vector2i(2, 2)), "第 12 关：按钮在 (2,2)")
+	_check(l12s.gates.size() == 2 and l12s.gates.has(Vector2i(3, 4)) and l12s.gates.has(Vector2i(4, 4)), "第 12 关：门在 (3,4) 与 (4,4)")
+	_check(l12s.wires.size() == 6, "第 12 关：6 根单位电线")
+	_check(l12s.player == Vector2i(2, 2) and l12s.boxes == ([Vector2i(5, 2)] as Array[Vector2i]), "第 12 关：玩家起点 (2,2) 正踩按钮，箱子在 (5,2)")
+	_check(l12s.is_player_goal(Vector2i(5, 4)) and l12s.is_goal(Vector2i(6, 4)) and l12s.goal_count() == 1, "第 12 关：玩家终点 E 在 (5,4)，箱子终点在 (6,4)")
+	_check(bool(l12s.button_down.get(Vector2i(2, 2), false)), "第 12 关：开局玩家站在按钮上，按钮被踩下")
+	_check(bool(l12s.gate_open.get(Vector2i(3, 4), false)) and bool(l12s.gate_open.get(Vector2i(4, 4), false)), "第 12 关：两扇门都经电线连到按钮，开局打开")
+	_check(l12s.supply_path(Vector2i(3, 4)).size() == 5 and l12s.supply_path(Vector2i(4, 4)).size() == 5, "第 12 关：两扇门到按钮的供电路径各经过 5 个格点")
 
 
 func _test_solutions() -> void:
@@ -459,7 +475,7 @@ func _test_scene() -> void:
 	await process_frame
 	await process_frame
 	_check(main._overlay_mode == "select" and main._select_panel.visible, "打开选关面板")
-	_check(main._level_grid.get_child_count() == 11, "选关面板有 11 个关卡按钮")
+	_check(main._level_grid.get_child_count() == 12, "选关面板有 12 个关卡按钮")
 	main._on_level_selected(2)
 	await process_frame
 	await process_frame
