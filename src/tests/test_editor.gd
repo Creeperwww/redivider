@@ -9,6 +9,16 @@ const SokobanScript := preload("res://scripts/sokoban.gd")
 
 const TMP_LEVELS := "user://test_custom_levels.json"
 
+# 旧版第 1 关盘面（7×5，玩家 (2,2)、箱子 (3,2)、箱子终点 (4,2)、玩家终点 E (6,2)）：
+# 试玩流程测试依赖这套固定坐标，独立于正式关卡表，避免关卡改版时连带失效。
+const LEGACY_L1_ROWS: Array = [
+	"#######",
+	"#    E#",
+	"# @$. #",
+	"#     #",
+	"#######",
+]
+
 var _checks: int = 0
 var _fails: int = 0
 
@@ -88,6 +98,8 @@ func _run() -> void:
 	await _test_main_editor_entry()
 	print("== 8. 端到端：游戏 → 编辑器 → 试玩 → 编辑器 → 返回游戏 的真实场景切换 ==")
 	await _test_scene_switching()
+	print("== 9. 编辑器机关：按钮 / 门 / 电线工具、校验、存储与试玩 ==")
+	await _test_editor_mechanisms()
 
 	_remove_file(TMP_LEVELS)
 	EditorStateScript.has_open = false
@@ -218,22 +230,25 @@ func _test_editor_basics() -> void:
 	# 内部墙：可画可擦
 	ed._paint(Vector2i(3, 2), "wall")
 	_check(ed._cells[2][3] == ed.KIND_WALL and ed._to_rows()[2][3] == "#", "墙工具在内部画出一堵墙")
-	# 箱子终点放在墙上：墙被改成地板 + 终点
+	# 墙是阻挡实体：不能被放东西，也不能盖住已有东西
 	ed._paint(Vector2i(3, 2), "box_goal")
-	_check(ed._cells[2][3] == ed.KIND_EMPTY and ed._marks[2][3] == ed.MARK_BOX_GOAL and ed._to_rows()[2][3] == ".", "箱子终点放在墙上：墙变成地板 + 终点标记")
+	_check(ed._cells[2][3] == ed.KIND_WALL and ed._marks[2][3] == ed.MARK_NONE and ed._to_rows()[2][3] == "#", "箱子终点放在墙上：拒绝，墙保持不变")
+	_check(ed._toast_text.find("墙") != -1, "往墙上放东西：提示这格是墙")
+	ed._paint(Vector2i(3, 2), "player")
+	_check(ed._cells[2][3] == ed.KIND_WALL, "玩家起点放在墙上：拒绝")
 	ed._paint(Vector2i(3, 2), "", true)
 	_check(ed._cells[2][3] == ed.KIND_EMPTY and ed._marks[2][3] == ed.MARK_NONE, "擦除清掉内容与终点标记")
 
-	# 玩家起点只能有 1 个
+	# 玩家起点只能有 1 个；可叠在地板 / 终点 / 按钮上，但不能叠在箱子 / 门 / 墙上
 	ed._paint(Vector2i(2, 2), "player")
 	_check(ed._cells[2][2] == ed.KIND_PLAYER and ed._to_rows()[2][2] == "@", "玩家工具放置玩家起点")
 	ed._paint(Vector2i(5, 4), "player")
 	_check(ed._cells[4][5] == ed.KIND_PLAYER and ed._cells[2][2] == ed.KIND_EMPTY, "再放一个玩家起点：旧的自动移走，只保留最新一个")
 	ed._paint(Vector2i(5, 4), "wall")
-	_check(ed._cells[4][5] == ed.KIND_WALL, "墙可以盖掉原来的玩家起点")
-	ed._paint(Vector2i(5, 4), "player")
+	_check(ed._cells[4][5] == ed.KIND_PLAYER, "有玩家起点的格子不能直接画成墙（先擦掉）")
 	ed._paint(Vector2i(5, 4), "box")
-	_check(ed._cells[4][5] == ed.KIND_BOX, "箱子可以盖掉原来的玩家起点")
+	_check(ed._cells[4][5] == ed.KIND_PLAYER, "物品不能叠在物品上：玩家起点上的箱子被拒绝")
+	ed._paint(Vector2i(5, 4), "", true)
 
 	# 箱子 + 箱子终点叠成 *
 	ed._paint(Vector2i(3, 3), "box")
@@ -242,18 +257,38 @@ func _test_editor_basics() -> void:
 	ed._paint(Vector2i(4, 3), "box_goal")
 	_check(ed._to_rows()[3][4] == ".", "单独放箱子终点得到 .")
 
-	# 玩家终点只能有 1 个；不能与玩家 / 箱子同格
+	# 按钮（地毯类）：人和箱子可以再叠在按钮上，按钮保留
+	ed._paint(Vector2i(4, 4), "button")
+	ed._paint(Vector2i(4, 4), "box")
+	_check(ed._buttons.has(Vector2i(4, 4)) and ed._cells[4][4] == ed.KIND_BOX and ed._to_rows()[4][4] == "$", "按钮上可以再放箱子（按钮保留）")
+	ed._paint(Vector2i(2, 2), "player")
+	ed._paint(Vector2i(2, 2), "button")
+	_check(ed._buttons.has(Vector2i(2, 2)) and ed._cells[2][2] == ed.KIND_PLAYER and ed._to_rows()[2][2] == "@", "按钮可以放在玩家起点格上（玩家保留）")
+	ed._paint(Vector2i(2, 2), "button", true)
+	ed._paint(Vector2i(2, 2), "", true)
+	ed._paint(Vector2i(4, 4), "", true)
+
+	# 玩家终点（地毯类）：只能有 1 个；可垫在箱子 / 玩家下面，也保留箱子和玩家
 	ed._paint(Vector2i(6, 2), "player_goal")
 	_check(ed._marks[2][6] == ed.MARK_PLAYER_GOAL and ed._to_rows()[2][6] == "E", "玩家终点工具放置 E")
 	ed._paint(Vector2i(6, 4), "player_goal")
 	_check(ed._marks[2][6] == ed.MARK_NONE and ed._marks[4][6] == ed.MARK_PLAYER_GOAL, "再放一个玩家终点：旧的自动移走")
-	ed._paint(Vector2i(5, 4), "player_goal")
-	_check(ed._marks[4][5] == ed.MARK_PLAYER_GOAL and ed._cells[4][5] == ed.KIND_EMPTY, "玩家终点放在箱子上：箱子被清掉、变成 E")
-	_check(ed._to_rows()[4][5] == "E", "导出字符为 E")
-	# 箱子放在 E 上：E 被清掉
 	ed._paint(Vector2i(5, 4), "box")
-	_check(ed._cells[4][5] == ed.KIND_BOX and ed._marks[4][5] == ed.MARK_NONE, "在玩家终点格上放箱子会清掉 E")
+	ed._paint(Vector2i(5, 4), "player_goal")
+	_check(ed._marks[4][5] == ed.MARK_PLAYER_GOAL and ed._cells[4][5] == ed.KIND_BOX, "玩家终点垫在箱子下面：箱子保留")
+	_check(ed._to_rows()[4][5] == "b", "箱子在玩家终点上导出字符 b")
+	ed._paint(Vector2i(5, 4), "player")
+	_check(ed._cells[4][5] == ed.KIND_BOX, "玩家起点不能放在箱子格上（物品不能叠物品）")
+	ed._paint(Vector2i(5, 4), "box")
+	_check(ed._marks[4][5] == ed.MARK_PLAYER_GOAL and ed._to_rows()[4][5] == "b", "在玩家终点格上放箱子：E 保留，得到 b")
 	ed._paint(Vector2i(5, 4), "", true)
+	# 玩家起点放在 E 上：保留 E，导出 e
+	ed._paint(Vector2i(2, 2), "player")
+	ed._paint(Vector2i(2, 2), "player_goal")
+	_check(ed._marks[2][2] == ed.MARK_PLAYER_GOAL and ed._cells[2][2] == ed.KIND_PLAYER and ed._to_rows()[2][2] == "e", "玩家起点放在玩家终点上：E 保留，导出 e")
+	ed._paint(Vector2i(2, 2), "box")
+	_check(ed._cells[2][2] == ed.KIND_PLAYER, "玩家起点格上不能放箱子（物品不能叠物品）")
+	ed._paint(Vector2i(2, 2), "", true)
 
 	# 补全成合法关卡：玩家 (2,2)、箱子* (3,3)、E (6,4)；多出来的箱子终点 (4,3) 擦掉，让箱子数与终点数一致
 	ed._paint(Vector2i(4, 3), "", true)
@@ -682,11 +717,11 @@ func _test_editor_mouse_input() -> void:
 
 func _test_editor_save_load() -> void:
 	EditorStateScript.open_rows = LevelsScript.LIST[3]["rows"]
-	EditorStateScript.open_name = "物归原位"
+	EditorStateScript.open_name = "无解谜题"
 	EditorStateScript.has_open = false
 	var ed: Node = await _spawn_editor()
 	_check(ed._cols == 8 and ed._rows == 5, "从游戏带入的关卡按原尺寸载入（第 4 关 8 × 5）")
-	_check(ed._name_edit.text == "物归原位", "进入编辑器时带入关卡名")
+	_check(ed._name_edit.text == "无解谜题", "进入编辑器时带入关卡名")
 	_check(ed._to_rows() == LevelsScript.LIST[3]["rows"], "带进来的盘面导出后与原关卡一致")
 
 	# 全部内置关卡：解析 → 导出 往返一致
@@ -702,8 +737,9 @@ func _test_editor_save_load() -> void:
 	ed._from_rows(LevelsScript.LIST[0]["rows"])
 	ed._name_edit.text = "我的第一关"
 	ed._refresh_ui()
-	ed._paint(Vector2i(3, 3), "wall")
-	_check(ed._to_rows()[3][3] == "#", "在棋盘内部画一堵墙并导出")
+	# 第 1 关 6×6 的 (4,4) 是空地板，可以在上面画墙
+	ed._paint(Vector2i(4, 4), "wall")
+	_check(ed._to_rows()[4][4] == "#", "在棋盘内部画一堵墙并导出")
 	ed._on_save()
 	_check(ed._toast_text.find("已保存「我的第一关」") != -1, "首次保存提示：已保存")
 	var saved: Array = CustomLevelsScript.load_all(TMP_LEVELS)
@@ -711,7 +747,7 @@ func _test_editor_save_load() -> void:
 	_check(ed._saved_option.item_count == 2 and ed._saved_list.size() == 1, "保存后「已存关卡」下拉刷新（占位 + 1 关）")
 
 	# 同名再保存：覆盖
-	ed._paint(Vector2i(3, 3), "floor")
+	ed._paint(Vector2i(4, 4), "floor")
 	ed._on_save()
 	_check(ed._toast_text.find("已更新「我的第一关」") != -1, "同名再次保存提示：已更新")
 	saved = CustomLevelsScript.load_all(TMP_LEVELS)
@@ -764,8 +800,8 @@ func _test_editor_save_load() -> void:
 
 
 func _test_playtest_flow() -> void:
-	EditorStateScript.open_rows = LevelsScript.LIST[0]["rows"]
-	EditorStateScript.open_name = "初来乍到"
+	EditorStateScript.open_rows = LEGACY_L1_ROWS
+	EditorStateScript.open_name = "测试关卡"
 	EditorStateScript.has_open = false
 	var ed: Node = await _spawn_editor()
 	ed._name_edit.text = "试玩关"
@@ -800,8 +836,8 @@ func _test_playtest_flow() -> void:
 	# 主按钮：回到内置第 1 关
 	main._on_win_primary()
 	await process_frame
-	_check(not main._custom_mode and main._level_index == 0 and main._level_label.text.find("初来乍到") != -1, "自定义关卡胜利后回到内置第 1 关")
-	_check(main._sok.player == Vector2i(2, 2) and not main._sok.won, "回到内置第 1 关后盘面重置")
+	_check(not main._custom_mode and main._level_index == 0 and main._level_label.text.find("上右下左") != -1, "自定义关卡胜利后回到内置第 1 关")
+	_check(main._sok.player == Vector2i(2, 3) and not main._sok.won, "回到内置第 1 关后盘面重置（玩家在 (2,3)：起点即 E）")
 	main.queue_free()
 	ed.queue_free()
 	await process_frame
@@ -862,13 +898,13 @@ func _test_main_editor_entry() -> void:
 	await process_frame
 
 	# 内置关卡点编辑 → 从编辑器返回：恢复内置关卡
-	EditorStateScript.set_open_game_level(LevelsScript.LIST[2]["rows"], "绕到身后", false, 2)
+	EditorStateScript.set_open_game_level(LevelsScript.LIST[2]["rows"], "一推到底", false, 2)
 	var main3: Node = load("res://scenes/main.tscn").instantiate()
 	main3._custom_levels_path = TMP_LEVELS
 	root.add_child(main3)
 	await process_frame
 	await process_frame
-	_check(not main3._custom_mode and main3._level_index == 2 and main3._level_label.text == "第 3 关 · 绕到身后", "从编辑器返回游戏：恢复进入编辑器前的内置关卡")
+	_check(not main3._custom_mode and main3._level_index == 2 and main3._level_label.text == "第 3 关 · 一推到底", "从编辑器返回游戏：恢复进入编辑器前的内置关卡")
 	main3.queue_free()
 	await process_frame
 
@@ -914,7 +950,7 @@ func _test_scene_switching() -> void:
 	if ed == null or not ed.has_method("_on_playtest"):
 		current_scene = null
 		return
-	_check(ed.get("_name_edit").text == "初来乍到" and ed.get("_cols") == 7 and ed.get("_rows") == 5, "端到端：编辑器带入当前关卡的盘面与名称")
+	_check(ed.get("_name_edit").text == "上右下左" and ed.get("_cols") == 6 and ed.get("_rows") == 6, "端到端：编辑器带入当前关卡的盘面与名称")
 	# 编辑器里清空重画成一个新关卡，点试玩
 	ed._new_board(6, 5)
 	ed._recalc_layout()
@@ -1194,5 +1230,228 @@ func _test_editor_door() -> void:
 	EditorStateScript.clear_playtest()
 	test_main.queue_free()
 	await process_frame
+	ed.queue_free()
+	await process_frame
+
+
+func _test_editor_mechanisms() -> void:
+	var good: Array = ["#####", "#@$.#", "#  E#", "#####"]
+	# —— validate：机关校验 ——
+	var v_btn_wall: Dictionary = CustomLevelsScript.validate(good, [], [], [[0, 0]], [])
+	_check(not bool(v_btn_wall["ok"]) and _has_err(v_btn_wall, "按钮只能放在空地上"), "按钮放在墙上：校验报错")
+	var v_gate_wall: Dictionary = CustomLevelsScript.validate(good, [], [], [], [[0, 1]])
+	_check(not bool(v_gate_wall["ok"]) and _has_err(v_gate_wall, "门只能放在空地格上"), "门放在墙上：校验报错")
+	var v_same: Dictionary = CustomLevelsScript.validate(good, [], [], [[2, 2]], [[2, 2]])
+	_check(not bool(v_same["ok"]) and _has_err(v_same, "不能既是按钮又是门"), "同一格不能既是按钮又是门")
+	var v_dup_btn: Dictionary = CustomLevelsScript.validate(good, [], [], [[2, 2], [2, 2]], [])
+	_check(not bool(v_dup_btn["ok"]) and _has_err(v_dup_btn, "不止一个按钮"), "同一格重复放按钮：校验报错")
+	var v_oob_btn: Dictionary = CustomLevelsScript.validate(good, [], [], [[9, 9]], [])
+	_check(not bool(v_oob_btn["ok"]) and _has_err(v_oob_btn, "超出盘面"), "按钮超出盘面：校验报错")
+	var v_bad_wire: Dictionary = CustomLevelsScript.validate(good, [], [[0, 0, 3, 1]], [], [])
+	_check(not bool(v_bad_wire["ok"]) and _has_err(v_bad_wire, "电线数据格式不对"), "非水平 / 竖直 / 45° 的电线：校验报错")
+	var v_oob_wire: Dictionary = CustomLevelsScript.validate(good, [], [[0, 0, 12, 0]], [], [])
+	_check(not bool(v_oob_wire["ok"]) and _has_err(v_oob_wire, "电线超出盘面范围"), "电线端点超出盘面格点：校验报错")
+	var v_gate_box: Dictionary = CustomLevelsScript.validate(good, [], [], [], [[2, 1]])
+	_check(not bool(v_gate_box["ok"]) and _has_err(v_gate_box, "门只能放在空的地板格上"), "门压在箱子上：校验报错")
+	var v_gate_goal: Dictionary = CustomLevelsScript.validate(good, [], [], [], [[3, 1]])
+	_check(not bool(v_gate_goal["ok"]) and _has_err(v_gate_goal, "门只能放在空的地板格上"), "门压在箱子终点上：校验报错")
+	var v_gate_player: Dictionary = CustomLevelsScript.validate(good, [], [], [], [[1, 1]])
+	_check(not bool(v_gate_player["ok"]) and _has_err(v_gate_player, "门只能放在空的地板格上"), "门压在玩家起点上：校验报错")
+	var v_btn_on_item: Dictionary = CustomLevelsScript.validate(good, [], [], [[1, 1]], [])
+	_check(bool(v_btn_on_item["ok"]) and int(v_btn_on_item["buttons"]) == 1, "按钮（地毯类）可以放在玩家起点所在格上")
+	var rows_e: Array = ["#####", "#e$ #", "# . #", "#   #", "#####"]
+	var v_e: Dictionary = CustomLevelsScript.validate(rows_e)
+	_check(bool(v_e["ok"]) and int(v_e["player"]) == 1 and int(v_e["player_goals"]) == 1 and int(v_e["boxes"]) == 1 and int(v_e["goals"]) == 1, "字符 e 校验：玩家在玩家终点上，算 1 个玩家起点 + 1 个玩家终点")
+	var rows_b: Array = ["#####", "# b.#", "# @ #", "#   #", "#####"]
+	var v_b: Dictionary = CustomLevelsScript.validate(rows_b)
+	_check(bool(v_b["ok"]) and int(v_b["player"]) == 1 and int(v_b["player_goals"]) == 1 and int(v_b["boxes"]) == 1 and int(v_b["goals"]) == 1, "字符 b 校验：箱子压在玩家终点上，算 1 个箱子 + 1 个玩家终点")
+	var v_ok: Dictionary = CustomLevelsScript.validate(good, [], [[3, 5, 5, 5]], [[2, 2]], [[1, 2]])
+	_check(bool(v_ok["ok"]) and int(v_ok["wires"]) == 2 and int(v_ok["buttons"]) == 1 and int(v_ok["gates"]) == 1, "合法机关：validate 通过并统计电线单位段 / 按钮 / 门数量")
+
+	# —— 存储往返：upsert / load_all / 复制文本 ——
+	_remove_file(TMP_LEVELS)
+	var up: Dictionary = CustomLevelsScript.upsert("机关关", good, [], TMP_LEVELS, [[5, 5, 7, 3]], [[2, 2]], [[3, 1]])
+	_check(bool(up["ok"]) and int(up["count"]) == 1, "带机关的关卡可保存")
+	var all: Array = CustomLevelsScript.load_all(TMP_LEVELS)
+	var item: Dictionary = all[0]
+	_check(item["wires"] == ([[5, 5, 6, 4], [6, 4, 7, 3]] as Array), "存档里的斜电线拆成 2 根斜向单位线段")
+	_check(item["buttons"] == ([[2, 2]] as Array) and item["gates"] == ([[3, 1]] as Array), "存档保留按钮 (2,2) 与门 (3,1)")
+	var txt: String = CustomLevelsScript.rows_to_text(good, [], [[5, 5, 7, 3]], [[2, 2]], [[3, 1]])
+	_check(txt.find(CustomLevelsScript.BUTTON_SECTION) != -1 and txt.find(CustomLevelsScript.GATE_SECTION) != -1 and txt.find(CustomLevelsScript.WIRE_SECTION) != -1, "复制文本包含按钮 / 门 / 电线段")
+	_check(txt.find("\n2,2\n") != -1 and txt.find("\n3,1\n") != -1, "复制文本写出按钮与门的格子坐标")
+	_check(txt.find("5,5 -> 6,4") != -1 and txt.find("6,4 -> 7,3") != -1, "复制文本按单位线段写出电线端点")
+
+	# —— 编辑器：按钮 / 门工具 ——
+	EditorStateScript.has_open = false
+	EditorStateScript.open_rows = []
+	EditorStateScript.open_name = ""
+	EditorStateScript.clear_playtest()
+	var ed: Node = await _spawn_editor()
+	ed._new_board(9, 7)
+	ed._recalc_layout()
+	var tools: Array = Array(ed.TOOLS)
+	_check(tools.has("button") and tools.has("gate") and tools.has("wire"), "工具栏新增按钮 / 门 / 电线三个工具")
+	ed._set_tool("button")
+	ed._paint(Vector2i(2, 2), "button")
+	_check(ed._buttons.has(Vector2i(2, 2)) and not ed._gates.has(Vector2i(2, 2)), "按钮工具：在空地上放下按钮")
+	ed._set_tool("gate")
+	ed._paint(Vector2i(3, 2), "gate")
+	_check(ed._gates.has(Vector2i(3, 2)) and ed._to_gates() == ([[3, 2]] as Array), "门工具：在空地上放下门")
+	ed._paint(Vector2i(2, 2), "gate")
+	_check(not ed._gates.has(Vector2i(2, 2)) and ed._buttons.has(Vector2i(2, 2)), "门只能放在空地板格上：按钮格上的门被拒绝，按钮保留")
+	# 门是阻挡实体：只能放在空地板格上，也不能在门格上再放别的东西
+	ed._paint(Vector2i(5, 2), "box")
+	ed._paint(Vector2i(5, 2), "gate")
+	_check(not ed._gates.has(Vector2i(5, 2)) and ed._cells[2][5] == ed.KIND_BOX, "门不能压在箱子上（箱子保留）")
+	ed._paint(Vector2i(5, 2), "box_goal")
+	ed._paint(Vector2i(5, 2), "gate")
+	_check(not ed._gates.has(Vector2i(5, 2)) and ed._marks[2][5] == ed.MARK_BOX_GOAL, "门不能压在箱子终点上（终点保留）")
+	ed._paint(Vector2i(4, 2), "player")
+	ed._paint(Vector2i(4, 2), "gate")
+	_check(not ed._gates.has(Vector2i(4, 2)) and ed._cells[2][4] == ed.KIND_PLAYER, "门不能压在玩家上（玩家保留）")
+	# 门格上也不能再放东西（此时 (3,2) 已有一扇门）
+	ed._paint(Vector2i(3, 2), "box")
+	ed._paint(Vector2i(3, 2), "box_goal")
+	ed._paint(Vector2i(3, 2), "player_goal")
+	ed._paint(Vector2i(3, 2), "button")
+	_check(ed._gates.has(Vector2i(3, 2)) and ed._cells[2][3] == ed.KIND_EMPTY and ed._marks[2][3] == ed.MARK_NONE and not ed._buttons.has(Vector2i(3, 2)), "门格上不能放箱子 / 终点 / 按钮")
+	ed._paint(Vector2i(3, 2), "gate", true)
+	_check(not ed._gates.has(Vector2i(3, 2)) and ed._buttons.has(Vector2i(2, 2)), "右键擦掉门，不影响格子本身和别处的按钮")
+	ed._paint(Vector2i(4, 2), "", true)
+	ed._paint(Vector2i(5, 2), "", true)
+	ed._paint(Vector2i(0, 0), "button")
+	_check(not ed._buttons.has(Vector2i(0, 0)), "外墙格不能放按钮")
+	ed._set_tool("button")
+	ed._paint(Vector2i(4, 2), "button")
+	ed._paint(Vector2i(4, 2), "button", true)
+	_check(not ed._buttons.has(Vector2i(4, 2)), "右键擦掉按钮")
+	ed._set_tool("gate")
+	ed._paint(Vector2i(3, 2), "gate")
+	ed._paint(Vector2i(3, 2), "gate", true)
+	_check(not ed._gates.has(Vector2i(3, 2)), "右键擦掉门，不影响格子本身")
+
+	# 地毯 + 物品的叠加：e / b 字符在编辑器里解析 / 导出往返一致，试玩时按规则生效
+	var e_rows: Array = ["#####", "#e$ #", "# . #", "#   #", "#####"]
+	ed._from_level(e_rows)
+	_check(ed._to_rows() == e_rows, "字符 e 解析再导出往返一致")
+	_check(ed._cells[1][1] == ed.KIND_PLAYER and ed._marks[1][1] == ed.MARK_PLAYER_GOAL, "字符 e 解析为玩家起点站在玩家终点上")
+	var b_rows: Array = ["#####", "# b.#", "# @ #", "#   #", "#####"]
+	ed._from_level(b_rows)
+	_check(ed._to_rows() == b_rows, "字符 b 解析再导出往返一致")
+	_check(ed._cells[1][2] == ed.KIND_BOX and ed._marks[1][2] == ed.MARK_PLAYER_GOAL, "字符 b 解析为箱子压在玩家终点上")
+	# 门压在箱子 / 终点上的旧数据：清理时把门挤掉，保留物品与终点
+	var gate_bad_rows: Array = ["#####", "#@$.#", "#  E#", "#####"]
+	ed._from_level(gate_bad_rows, [], [], [], [[2, 1], [3, 1]])
+	_check(ed._gates.is_empty() and ed._to_rows() == gate_bad_rows, "载入时门压在箱子 / 终点上：非法门被清理，格子不变")
+
+	# —— 编辑器：电线拖画、吸附、45° 约束、右键擦除 ——
+	ed._new_board(9, 7)
+	ed._recalc_layout()
+	ed._set_tool("wire")
+	var p_from: Vector2 = ed._lat_to_px(Vector2i(5, 5))
+	var p_to: Vector2 = ed._lat_to_px(Vector2i(13, 5)) + Vector2(0.0, ed._ts * 0.18)
+	var dn := InputEventMouseButton.new()
+	dn.button_index = MOUSE_BUTTON_LEFT
+	dn.pressed = true
+	dn.position = p_from
+	ed._unhandled_input(dn)
+	_check(ed._wire_drawing and ed._wire_from == Vector2i(5, 5), "电线工具：左键按下从最近格点开始")
+	var mm := InputEventMouseMotion.new()
+	mm.position = p_to
+	ed._unhandled_input(mm)
+	_check(ed._wire_to == Vector2i(13, 5), "拖动时吸附成水平格点（忽略 0.18 格偏移）")
+	var up_ev := InputEventMouseButton.new()
+	up_ev.button_index = MOUSE_BUTTON_LEFT
+	up_ev.pressed = false
+	up_ev.position = p_to
+	ed._unhandled_input(up_ev)
+	_check(not ed._wire_drawing and ed._wires.size() == 8, "松开后一条 8 段的水平电线写进 _wires")
+	_check(ed._wires.has(Vector4i(6, 5, 7, 5)) and ed._wires.has(Vector4i(12, 5, 13, 5)), "电线单位线段按格点坐标记录")
+	_check(ed._wire_snap_end(Vector2i(5, 5), ed._lat_to_px(Vector2i(5, 5))) == Vector2i(5, 5), "几乎没拖动时终点吸附回起点")
+	_check(ed._wire_snap_end(Vector2i(5, 5), ed._lat_to_px(Vector2i(9, 8))) == Vector2i(9, 9), "斜向拖动吸附到最近的 45° 格点")
+	# 再来一条 45° 斜线：从 (2,2) 中心 (5,5) 到 (4,4) 中心 (9,9)
+	var dn2 := InputEventMouseButton.new()
+	dn2.button_index = MOUSE_BUTTON_LEFT
+	dn2.pressed = true
+	dn2.position = ed._lat_to_px(Vector2i(5, 5))
+	ed._unhandled_input(dn2)
+	var mm2 := InputEventMouseMotion.new()
+	mm2.position = ed._lat_to_px(Vector2i(9, 9)) + Vector2(-ed._ts * 0.12, ed._ts * 0.12)
+	ed._unhandled_input(mm2)
+	_check(ed._wire_to == Vector2i(9, 9), "斜向拖动吸附到 45° 格点 (9,9)")
+	var up2 := InputEventMouseButton.new()
+	up2.button_index = MOUSE_BUTTON_LEFT
+	up2.pressed = false
+	up2.position = mm2.position
+	ed._unhandled_input(up2)
+	_check(ed._wires.size() == 12 and ed._wires.has(Vector4i(5, 5, 6, 6)) and ed._wires.has(Vector4i(8, 8, 9, 9)), "45° 斜线拆成 4 根斜向单位线段（共 12 段）")
+	# 右键点线段中点擦掉最近的一根单位线段
+	ed._set_tool("wire")
+	var seg_mid: Vector2 = ed._lat_to_px(Vector2i(10, 5)) + Vector2(0.5, 0.0) * (ed._ts * 0.5)
+	var rb := InputEventMouseButton.new()
+	rb.button_index = MOUSE_BUTTON_RIGHT
+	rb.pressed = true
+	rb.position = seg_mid
+	ed._unhandled_input(rb)
+	_check(ed._wires.size() == 11 and not ed._wires.has(Vector4i(10, 5, 11, 5)), "右键擦掉离鼠标最近的一根单位电线")
+	_check(ed._wires.has(Vector4i(9, 5, 10, 5)) and ed._wires.has(Vector4i(11, 5, 12, 5)), "只擦掉点中的那一段，其余线段保留")
+	var rb_up := InputEventMouseButton.new()
+	rb_up.button_index = MOUSE_BUTTON_RIGHT
+	rb_up.pressed = false
+	rb_up.position = seg_mid
+	ed._unhandled_input(rb_up)
+	_check(not ed._wire_erasing, "松开右键结束电线擦除")
+
+	# —— 编辑器：盘面平移时机关一起跟随（左/上加一列一行） ——
+	ed._new_board(9, 7)
+	ed._recalc_layout()
+	ed._set_tool("button")
+	ed._paint(Vector2i(2, 2), "button")
+	ed._set_tool("gate")
+	ed._paint(Vector2i(3, 2), "gate")
+	ed._set_tool("wire")
+	var wdn := InputEventMouseButton.new()
+	wdn.button_index = MOUSE_BUTTON_LEFT
+	wdn.pressed = true
+	wdn.position = ed._lat_to_px(Vector2i(5, 5))
+	ed._unhandled_input(wdn)
+	var wmm := InputEventMouseMotion.new()
+	wmm.position = ed._lat_to_px(Vector2i(7, 5))
+	ed._unhandled_input(wmm)
+	var wup := InputEventMouseButton.new()
+	wup.button_index = MOUSE_BUTTON_LEFT
+	wup.pressed = false
+	wup.position = ed._lat_to_px(Vector2i(7, 5))
+	ed._unhandled_input(wup)
+	_check(ed._wires.size() == 2, "按钮 (2,2) 到门 (3,2) 之间画了 2 段电线")
+	ed._resize(10, 8, true, true)
+	_check(ed._buttons.has(Vector2i(3, 3)) and ed._gates.has(Vector2i(4, 3)), "左 / 上加一列一行：按钮与门一起平移 +1 格")
+	_check(ed._wires.has(Vector4i(7, 7, 8, 7)) and ed._wires.has(Vector4i(8, 7, 9, 7)), "电线按格点坐标随盘面平移 +2 半格")
+
+	# —— 编辑器试玩：机关列表一起交给主场景，并由 Sokoban 加载 ——
+	var mech_rows: Array = ["#######", "#@$ . #", "#  E  #", "#######"]
+	var mech_wires: Array = [[7, 5, 8, 5], [8, 5, 9, 5]]
+	var mech_buttons: Array = [[3, 2]]
+	var mech_gates: Array = [[4, 2]]
+	ed._from_level(mech_rows, [], mech_wires, mech_buttons, mech_gates)
+	ed._recalc_layout()
+	_check(ed._to_wires() == mech_wires and ed._to_buttons() == mech_buttons and ed._to_gates() == mech_gates, "_from_level / _to_* 机关往返一致")
+	ed._name_edit.text = "机关试玩关"
+	ed._refresh_ui()
+	_check(not ed._btn_play.disabled and not ed._btn_save.disabled, "带机关的完整关卡可以试玩 / 保存")
+	ed._on_playtest()
+	_check(EditorStateScript.playtest_wires == mech_wires and EditorStateScript.playtest_buttons == mech_buttons and EditorStateScript.playtest_gates == mech_gates, "带机关的关卡点试玩：电线 / 按钮 / 门列表与盘面一起交给主场景")
+	var test_main: Node = load("res://scenes/main.tscn").instantiate()
+	root.add_child(test_main)
+	await process_frame
+	await process_frame
+	_check(test_main._sok.buttons.has(Vector2i(3, 2)) and test_main._sok.gates.has(Vector2i(4, 2)) and test_main._sok.wires.size() == 2, "试玩进入主场景后 Sokoban 加载了按钮 / 门 / 电线")
+	_check(test_main._current_wires == mech_wires and test_main._current_buttons == mech_buttons and test_main._current_gates == mech_gates, "主场景记住当前关卡的电线 / 按钮 / 门列表")
+	# 把它带回编辑器（open_* 透传）
+	EditorStateScript.set_open_game_level(test_main._current_rows, test_main._current_name, true, 0, test_main._current_doors, test_main._current_wires, test_main._current_buttons, test_main._current_gates)
+	_check(EditorStateScript.open_wires == mech_wires and EditorStateScript.open_buttons == mech_buttons and EditorStateScript.open_gates == mech_gates, "返回编辑器时机关列表随 open_* 一起带回")
+	EditorStateScript.clear_playtest()
+	EditorStateScript.has_open = false
+	test_main.queue_free()
 	ed.queue_free()
 	await process_frame

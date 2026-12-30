@@ -22,6 +22,25 @@ const EDGE_HORIZ := 1  # 水平边：跨过它是在上下移动
 ## 序列化格式：[x, y, axis, dir_x, dir_y]。
 const DOOR_KEYS: Array[Vector2i] = [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
 var doors: Dictionary = {}
+## ---- 机关：按钮 / 电线 / 门 ----
+## 按钮：放在地板格上（格子内容与地板相同，可走、可被推箱子压住）；玩家或箱子压在该格上 = 踩下（触发）。
+## 门：占一个格子。关着 = 墙（进不去、推不动；被突然关上的门夹到的箱子会爆炸）；开着 = 空地。
+## 电线：沿“半格”点阵走线——格点坐标 (lx, ly) 对应格子坐标 (lx * 0.5, ly * 0.5)：
+##       格子 (x, y) 的中心 = (2x+1, 2y+1)，角点 = (2x, 2y)，边中点 = (2x+1, 2y) / (2x, 2y+1)。
+##       每根电线是单位线段（水平 / 竖直 / 45°），以两端点坐标 Vector4i(ax, ay, bx, by) 为标识（a 为较小端）。
+## 连通：所有电线端点构成无向图；按钮 / 门接在自己格子中心的那个格点上。
+##       一个门开着 ⇔ 它的格点与某个此刻被踩下的按钮格点连通。
+var buttons: Dictionary = {}       # Vector2i -> true
+var gates: Dictionary = {}         # Vector2i -> true
+var wires: Array[Vector4i] = []    # 规范化后的单位电线
+var button_down: Dictionary = {}   # Vector2i -> bool：最近一次结算后按钮是否被踩下
+var gate_open: Dictionary = {}     # Vector2i -> bool：最近一次结算后门是否开着
+var wire_on: Dictionary = {}       # Vector4i -> true：通电（所在连通分量里有被踩下的按钮）
+var _wire_links: Dictionary = {}   # 格点 Vector2i -> Array[Vector2i]：电线端点无向图的邻接表
+var _btn_gates: Dictionary = {}    # 按钮格 -> Array[Vector2i]：与它连通的门格
+## 旧我（副本）当前所在的格子（由主场景同步，和 _remnants 一一对应）：旧我和玩家、箱子一样能踩按钮、压住门。
+var ghost_cells: Array[Vector2i] = []
+var _gate_buttons: Dictionary = {} # 门格 -> Array[Vector2i]：与它连通的按钮格
 var boxes: Array[Vector2i] = []
 var player: Vector2i = Vector2i.ZERO
 var moves: int = 0
@@ -36,13 +55,21 @@ var _started: bool = false
 
 ## 载入关卡。rows 只描述格子内容；单向门放在格子边上，单独通过 p_doors 传入
 ## （每项 [x, y, axis, dir_x, dir_y]）。无效 / 越界 / 贴在墙上的门会被忽略。
-func load_level(rows: Array, p_doors: Array = []) -> void:
+## 格子字符：# 墙、空格 地板、. 箱子终点、$ 箱子、* 箱子在箱子终点、@ 玩家、+ 玩家在箱子终点、
+##   E 玩家终点、e 玩家起点在玩家终点上（站在 E 上的玩家）、b 箱子在玩家终点上（压在 E 上的箱子）。
+## 机关（都可省略）：p_wires 电线条目 [ax, ay, bx, by]（格点坐标，水平 / 竖直 / 45°）；
+##   p_buttons 按钮格 [[x, y], ...]；p_gates 门格 [[x, y], ...]。
+func load_level(rows: Array, p_doors: Array = [], p_wires: Array = [], p_buttons: Array = [], p_gates: Array = []) -> void:
 	walls.clear()
 	goals.clear()
 	player_goals.clear()
 	doors.clear()
 	boxes.clear()
 	_history.clear()
+	buttons.clear()
+	gates.clear()
+	wires.clear()
+	ghost_cells.clear()
 	width = 0
 	height = rows.size()
 	for row in rows:
@@ -69,6 +96,12 @@ func load_level(rows: Array, p_doors: Array = []) -> void:
 					goals[pos] = true
 				"E":
 					player_goals[pos] = true
+				"e":
+					_start_player = pos
+					player_goals[pos] = true
+				"b":
+					boxes.append(pos)
+					player_goals[pos] = true
 	for entry in p_doors:
 		var info: Dictionary = parse_door_entry(entry)
 		if info.is_empty():
@@ -85,6 +118,27 @@ func load_level(rows: Array, p_doors: Array = []) -> void:
 		if walls.has(a) or walls.has(b):
 			continue
 		doors[key] = dir
+	# 机关：电线规范化成单位线段（去重）；按钮（地毯类）在盘面内、不是墙即可；
+	# 门是阻挡实体，只能放在空地板格上：墙上、按钮 / 终点 / 箱子 / 玩家所在格都不行（按钮和门同格时门让位）
+	var seen_w := {}
+	for entry in p_wires:
+		for u in parse_wire_entry(entry):
+			if not seen_w.has(u):
+				seen_w[u] = true
+				wires.append(u)
+	for entry in p_buttons:
+		var bc: Vector2i = parse_cell_entry(entry)
+		if not _in_board(bc) or walls.has(bc):
+			continue
+		buttons[bc] = true
+	for entry in p_gates:
+		var gc: Vector2i = parse_cell_entry(entry)
+		if not _in_board(gc) or walls.has(gc) or buttons.has(gc):
+			continue
+		if goals.has(gc) or player_goals.has(gc) or boxes.has(gc) or gc == _start_player:
+			continue
+		gates[gc] = true
+	_build_wire_graph()
 	_start_boxes = boxes.duplicate()
 	_started = true
 	reset()
@@ -97,12 +151,277 @@ func reset() -> void:
 	pushes = 0
 	won = false
 	_history.clear()
+	_init_mechanisms()
 
 
 func is_wall(pos: Vector2i) -> bool:
 	if pos.x < 0 or pos.y < 0 or pos.x >= width or pos.y >= height:
 		return true
 	return walls.has(pos)
+
+
+func _in_board(pos: Vector2i) -> bool:
+	return pos.x >= 0 and pos.y >= 0 and pos.x < width and pos.y < height
+
+
+## 这一格此刻是否不可进入（越界 / 墙 / 关着的门）。
+func is_solid(pos: Vector2i) -> bool:
+	if pos.x < 0 or pos.y < 0 or pos.x >= width or pos.y >= height:
+		return true
+	if walls.has(pos):
+		return true
+	if gates.has(pos) and not bool(gate_open.get(pos, false)):
+		return true
+	return false
+
+
+# ---------------------------------------------------------------- 机关：电线图 / 触发
+
+## 格子中心对应的格点坐标（半格单位）。
+static func cell_center_lat(cell: Vector2i) -> Vector2i:
+	return Vector2i(cell.x * 2 + 1, cell.y * 2 + 1)
+
+
+## 电线标识：两端点规范成较小端在前。
+static func wire_key(a: Vector2i, b: Vector2i) -> Vector4i:
+	if b.x < a.x or (b.x == a.x and b.y < a.y):
+		return Vector4i(b.x, b.y, a.x, a.y)
+	return Vector4i(a.x, a.y, b.x, b.y)
+
+
+## 把一条电线的两端（格点坐标）拆成单位电线列表：只允许水平 / 竖直 / 45°，沿点阵逐段走；非法返回空数组。
+static func wire_units_from_segment(ax: int, ay: int, bx: int, by: int) -> Array[Vector4i]:
+	var out: Array[Vector4i] = []
+	var dx: int = bx - ax
+	var dy: int = by - ay
+	if dx == 0 and dy == 0:
+		return out
+	if dx != 0 and dy != 0 and absi(dx) != absi(dy):
+		return out
+	var n: int = maxi(absi(dx), absi(dy))
+	var sx: int = signi(dx)
+	var sy: int = signi(dy)
+	for i in n:
+		out.append(wire_key(Vector2i(ax + sx * i, ay + sy * i), Vector2i(ax + sx * (i + 1), ay + sy * (i + 1))))
+	return out
+
+
+## 解析电线条目 [ax, ay, bx, by]（格点坐标）→ 规范化单位电线列表；非法返回空数组。
+static func parse_wire_entry(entry: Variant) -> Array[Vector4i]:
+	if typeof(entry) == TYPE_VECTOR4I:
+		var v: Vector4i = entry
+		return wire_units_from_segment(v.x, v.y, v.z, v.w)
+	if typeof(entry) != TYPE_ARRAY or (entry as Array).size() != 4:
+		return []
+	var e: Array = entry
+	return wire_units_from_segment(int(e[0]), int(e[1]), int(e[2]), int(e[3]))
+
+
+## 解析格子条目 [x, y]（也接受 Vector2i）→ Vector2i；非法返回 Vector2i(-999, -999)。
+static func parse_cell_entry(entry: Variant) -> Vector2i:
+	if typeof(entry) == TYPE_VECTOR2I:
+		var v: Vector2i = entry
+		return v
+	if typeof(entry) != TYPE_ARRAY or (entry as Array).size() != 2:
+		return Vector2i(-999, -999)
+	var e: Array = entry
+	return Vector2i(int(e[0]), int(e[1]))
+
+
+## 把任意电线条目列表规范化：拆成单位线段、去重、按端点排序；返回存档格式 [[ax, ay, bx, by], ...]。
+static func normalize_wires(list: Array) -> Array:
+	var seen := {}
+	var keys: Array[Vector4i] = []
+	for entry in list:
+		for u in parse_wire_entry(entry):
+			if not seen.has(u):
+				seen[u] = true
+				keys.append(u)
+	keys.sort_custom(func(a: Vector4i, b: Vector4i) -> bool:
+		if a.x != b.x:
+			return a.x < b.x
+		if a.y != b.y:
+			return a.y < b.y
+		if a.z != b.z:
+			return a.z < b.z
+		return a.w < b.w)
+	var out: Array = []
+	for u in keys:
+		out.append([u.x, u.y, u.z, u.w])
+	return out
+
+
+## 把任意格子条目列表规范化：[x, y] 解析、去重、按行、列排序；返回 [[x, y], ...]。
+static func normalize_cell_list(list: Array) -> Array:
+	var seen := {}
+	var keys: Array[Vector2i] = []
+	for entry in list:
+		var c: Vector2i = parse_cell_entry(entry)
+		if c.x < 0 or c.y < 0:
+			continue
+		if not seen.has(c):
+			seen[c] = true
+			keys.append(c)
+	keys.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		if a.y != b.y:
+			return a.y < b.y
+		return a.x < b.x)
+	var out: Array = []
+	for c in keys:
+		out.append([c.x, c.y])
+	return out
+
+
+## 由 wires 建无向图（邻接表），并算出每个按钮能连到哪些门、每个门能被哪些按钮打开。
+func _build_wire_graph() -> void:
+	_wire_links = {}
+	for w in wires:
+		var a := Vector2i(w.x, w.y)
+		var b := Vector2i(w.z, w.w)
+		if not _wire_links.has(a):
+			_wire_links[a] = []
+		if not _wire_links.has(b):
+			_wire_links[b] = []
+		(_wire_links[a] as Array).append(b)
+		(_wire_links[b] as Array).append(a)
+	_btn_gates = {}
+	_gate_buttons = {}
+	for gc in gates.keys():
+		_gate_buttons[gc] = []
+	for bc in buttons.keys():
+		var reach: Dictionary = _flood_points(cell_center_lat(bc))
+		var gs: Array[Vector2i] = []
+		for gc in gates.keys():
+			if reach.has(cell_center_lat(gc)):
+				gs.append(gc)
+				(_gate_buttons[gc] as Array).append(bc)
+		_btn_gates[bc] = gs
+
+
+## 从某个格点出发、沿电线能到达的全部格点（含起点自己）。
+func _flood_points(start: Vector2i) -> Dictionary:
+	var seen: Dictionary = {start: true}
+	if not _wire_links.has(start):
+		return seen
+	var stack: Array[Vector2i] = [start]
+	while not stack.is_empty():
+		var p: Vector2i = stack.pop_back()
+		for q in (_wire_links[p] as Array):
+			if not seen.has(q):
+				seen[q] = true
+				stack.append(q)
+	return seen
+
+
+## 纯查询：给定箱子分布与玩家位置，算出这一刻的按钮 / 门 / 电线状态（不改任何状态，回溯预览也用它）。
+## 返回 { "buttons": {按钮格: 是否踩下}, "gates": {门格: 是否开着}, "wires": {单位电线: 是否通电} }。
+## 纯查询：按给定的箱子 / 玩家 / 旧我所在格（p_ghosts 缺省为空）算出这一刻按钮、门、电线的状态，不改任何真实状态。
+## 原始规则：玩家、箱子、旧我都能踩下按钮；门格上有玩家 / 箱子 / 旧我就关不上（按住门），否则看是否连着被踩下的按钮。
+func eval_mechanisms(p_boxes: Array, p_player: Vector2i, p_ghosts: Array = []) -> Dictionary:
+	var pressed: Dictionary = {}
+	for bc in buttons.keys():
+		pressed[bc] = (p_player == bc) or p_boxes.has(bc) or p_ghosts.has(bc)
+	var open: Dictionary = {}
+	for gc in gates.keys():
+		# 门上方有东西（玩家、箱子或旧我）就关不上：被按住，保持打开；否则看是否连着此刻被踩下的按钮
+		var o: bool = p_boxes.has(gc) or p_player == gc or p_ghosts.has(gc)
+		if not o:
+			for bc in (_gate_buttons.get(gc, []) as Array):
+				if bool(pressed.get(bc, false)):
+					o = true
+					break
+		open[gc] = o
+	var pressed_reach: Dictionary = {}
+	for bc in pressed.keys():
+		if bool(pressed[bc]):
+			for pt in _flood_points(cell_center_lat(bc)).keys():
+				pressed_reach[pt] = true
+	var on: Dictionary = {}
+	for w in wires:
+		if pressed_reach.has(Vector2i(w.x, w.y)):
+			on[w] = true
+	return {"buttons": pressed, "gates": open, "wires": on}
+
+
+## 直接把派生状态设成当前盘面对应的样子（载入 / 重开 / 撤销 / 预览还原后用，不触发夹箱子）。
+func _init_mechanisms() -> void:
+	var m: Dictionary = eval_mechanisms(boxes, player, ghost_cells)
+	button_down = m["buttons"]
+	gate_open = m["gates"]
+	wire_on = m["wires"]
+
+
+## 一次动作结算后重算按钮 / 门 / 电线：返回变化明细
+## { pressed / released / opened / closed / crushed: Array[Vector2i] }。
+## 门上方有玩家或箱子时不会被关上（按住），所以不会再把箱子夹爆；crushed 保留为空数组以兼容调用方。
+func _recompute_mechanisms(crush: bool = true) -> Dictionary:
+	var m: Dictionary = eval_mechanisms(boxes, player, ghost_cells)
+	var new_btn: Dictionary = m["buttons"]
+	var new_open: Dictionary = m["gates"]
+	var new_on: Dictionary = m["wires"]
+	var pressed_now: Array[Vector2i] = []
+	var released: Array[Vector2i] = []
+	var opened: Array[Vector2i] = []
+	var closed: Array[Vector2i] = []
+	var crushed: Array[Vector2i] = []
+	for bc in new_btn.keys():
+		var was_b: bool = bool(button_down.get(bc, false))
+		var now_b: bool = bool(new_btn[bc])
+		if now_b and not was_b:
+			pressed_now.append(bc)
+		elif was_b and not now_b:
+			released.append(bc)
+	for gc in new_open.keys():
+		var was_o: bool = bool(gate_open.get(gc, false))
+		var now_o: bool = bool(new_open[gc])
+		if now_o and not was_o:
+			opened.append(gc)
+		elif was_o and not now_o:
+			closed.append(gc)
+	button_down = new_btn
+	gate_open = new_open
+	wire_on = new_on
+	if crush and not crushed.is_empty():
+		won = _check_won()
+	return {"pressed": pressed_now, "released": released, "opened": opened, "closed": closed, "crushed": crushed}
+
+
+## 从某个门格的中心出发，沿电线走到最近的、此刻正被踩下的按钮中心的格点路径（触发器 → 被触发物品，供电流光点使用）；
+## pressed_override 不为 null 时用它代替当前 button_down（主场景回放中途按画面上的按钮状态取路径）；找不到返回空数组。
+func supply_path(gate_cell: Vector2i, pressed_override: Variant = null) -> Array[Vector2i]:
+	var empty: Array[Vector2i] = []
+	var pressed: Dictionary = button_down if pressed_override == null else (pressed_override as Dictionary)
+	var goals: Dictionary = {}
+	for bc in (_gate_buttons.get(gate_cell, []) as Array):
+		if bool(pressed.get(bc, false)):
+			goals[cell_center_lat(bc)] = true
+	if goals.is_empty():
+		return empty
+	var start: Vector2i = cell_center_lat(gate_cell)
+	var prev: Dictionary = {start: start}
+	var q: Array[Vector2i] = [start]
+	var head: int = 0
+	var hit := Vector2i(-1, -1)
+	while head < q.size():
+		var p: Vector2i = q[head]
+		head += 1
+		if goals.has(p):
+			hit = p
+			break
+		for nb in (_wire_links.get(p, []) as Array):
+			if not prev.has(nb):
+				prev[nb] = p
+				q.append(nb)
+	if hit.x < 0:
+		return empty
+	var path: Array[Vector2i] = []
+	var curp: Vector2i = hit
+	while curp != start:
+		path.append(curp)
+		curp = prev[curp]
+	path.append(start)
+	path.reverse()
+	return path
 
 
 ## 两个相邻格之间的边键；不相邻返回 Vector3i(-999, -999, -1)。
@@ -236,8 +555,11 @@ func can_undo() -> bool:
 
 ## 尝试让玩家朝 dir 走一步。
 ## blocked：额外不可进入的格子（残影所在格），与墙/箱子同等阻挡。
-## 返回字典：moved（是否走成）、pushed（是否推了箱）、box_from / box_to、player_from、won。
+## 返回字典：moved（是否走成）、pushed（是否推了箱）、box_from / box_to、player_from、won、
+##           crushed（被刚关上的门夹爆的箱子格）、mech（这次动作引起的机关变化明细，见 _recompute_mechanisms）。
+## 门：关着时和墙一样进不去；开着时可以走上去；若这一步同时把按钮松开、门在脚下关上，人留在门上（站在关着的门上）。
 func try_move(dir: Vector2i, blocked: Dictionary = {}) -> Dictionary:
+	var crushed_out: Array[Vector2i] = []
 	var result := {
 		"moved": false,
 		"pushed": false,
@@ -245,11 +567,13 @@ func try_move(dir: Vector2i, blocked: Dictionary = {}) -> Dictionary:
 		"box_to": Vector2i.ZERO,
 		"player_from": player,
 		"won": won,
+		"crushed": crushed_out,
+		"mech": {},
 	}
 	if not _started or won:
 		return result
 	var target := player + dir
-	if is_wall(target) or blocked.has(target):
+	if is_solid(target) or blocked.has(target):
 		return result
 	# 单向门贴在边界上：从 player 跨到 target 的那条边如果只允许反方向通过，对玩家来说就像墙一样过不去。
 	if door_blocks(player, dir):
@@ -258,7 +582,7 @@ func try_move(dir: Vector2i, blocked: Dictionary = {}) -> Dictionary:
 	if bi != -1:
 		# 目标格有箱子：照常推它（玩家站在箱子上时也一样，脚下那只箱子不动，等于是从它上面下来再推前面的箱子）
 		var beyond := target + dir
-		if is_wall(beyond) or blocked.has(beyond) or box_index_at(beyond) != -1:
+		if is_solid(beyond) or blocked.has(beyond) or box_index_at(beyond) != -1:
 			return result
 		# 推箱子：箱子要从 target 跨过 target→beyond 的这条边，逆着门的方向同样推不动。
 		if door_blocks(target, dir):
@@ -274,6 +598,9 @@ func try_move(dir: Vector2i, blocked: Dictionary = {}) -> Dictionary:
 		_history.append(_snapshot())
 	player = target
 	moves += 1
+	var mech: Dictionary = _recompute_mechanisms(true)
+	result["mech"] = mech
+	result["crushed"] = mech["crushed"]
 	won = _check_won()
 	result["moved"] = true
 	result["won"] = won
@@ -307,13 +634,14 @@ func push_chain(origin: Vector2i, dir: Vector2i) -> Dictionary:
 		"moved": moved,
 		"from": origin,
 		"to": origin + dir,
+		"mech": {},
 	}
 	if dir == Vector2i.ZERO:
 		res["blocked"] = true
 		return res
 	var front: Vector2i = origin + dir
-	# 起点前方是墙，或 origin → front 这条边上有扇只许反方向通过的单向门：副本自己过不去，整步作废。
-	if is_wall(front) or door_blocks(origin, dir):
+	# 起点前方是墙（或关着的门），或 origin → front 这条边上有扇只许反方向通过的单向门：副本自己过不去，整步作废。
+	if is_solid(front) or door_blocks(origin, dir):
 		res["blocked"] = true
 		return res
 	# 沿 dir 收集连续的占位者（玩家或箱子；玩家站在箱子上的格子算一格，箱子和人一起被推），
@@ -327,7 +655,7 @@ func push_chain(origin: Vector2i, dir: Vector2i) -> Dictionary:
 			break
 		chain.append(c)
 		var nx: Vector2i = c + dir
-		if is_wall(nx) or door_blocks(c, dir):
+		if is_solid(nx) or door_blocks(c, dir):
 			end_wall = true
 			break
 		c = nx
@@ -355,6 +683,11 @@ func push_chain(origin: Vector2i, dir: Vector2i) -> Dictionary:
 			moved.append({"kind": "player", "from": cell, "to": cell + dir})
 			player += dir
 			pushed_player = true
+	# 这一步把箱子推离 / 推上按钮可能让门开合；刚关上的门夹到的箱子同样炸掉（计入 exploded）
+	var mech: Dictionary = _recompute_mechanisms(true)
+	for cell in (mech["crushed"] as Array):
+		exploded.append(cell)
+	res["mech"] = mech
 	won = _check_won()
 	res["ok"] = true
 	res["pushed_player"] = pushed_player
@@ -385,6 +718,7 @@ func _restore(snap: Dictionary) -> void:
 	player = snap["player"]
 	moves = snap["moves"]
 	pushes = snap["pushes"]
+	_init_mechanisms()
 	won = _check_won()
 
 
@@ -414,6 +748,7 @@ func set_state(p_player: Vector2i, p_boxes: Array, p_moves: int, p_pushes: int) 
 	player = p_player
 	moves = p_moves
 	pushes = p_pushes
+	_init_mechanisms()
 	won = _check_won()
 	_history.clear()
 
@@ -439,5 +774,7 @@ func load_full_state(snap: Dictionary) -> void:
 	moves = int(snap["moves"])
 	pushes = int(snap["pushes"])
 	won = bool(snap["won"])
+	_init_mechanisms()
+	won = _check_won()
 	_history.clear()
 	_history.assign(snap["history"])

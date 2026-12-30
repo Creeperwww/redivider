@@ -1,14 +1,16 @@
 extends Node2D
 ## REDIVIDER —— 主控制器：负责把 Sokoban 逻辑画出来，并提供界面、输入与存档。
 ## 正常走每一步都会写入时间线。Tab 进入时间回溯：Q / E 在历史步之间前后挪光标（Q=过去、E=未来；只预览，不改盘面），
-## Enter 确认回溯到光标那一步：世界（箱子 / 步数 / 推箱数）回到那一步，但玩家操控的角色不会跟着回溯，留在原地不动；
-## 从那一步到你跳走前的整段旧路线打结成环，变成灰色“循环旧我”（衔尾蛇），从分叉点出发。
-## 之后你每走成一步，所有循环旧我就沿旧路跟一步；走到旧路线尽头便瞬间回到环的起点
-## （环长 = 那段旧路线的步数）。历史不可违逆：旧我前进时不看阻挡，前方的当前自己或箱子都会被强行推动，
-## 箱子被顶到墙上就爆炸；当前自己被顶到墙上则本关重新开始。
-## 一步的动作分两拍演：先玩家走（0.085s），停顿 GHOST_DELAY（0.25s）让副本蓄势，再让副本滑过去（0.13s）；
+## Enter 确认回溯到光标那一步：世界（箱子 / 步数 / 推箱数）回到那一步，但玩家操控的角色不会跟着回溯，留在原地不动。
+## 你实际走过的路记在 _log 里（只增不减）；回溯会在那一刻留下一个灰色“旧我”：
+## 它从回溯目标出发重走被跳过的那段路，并始终落后你 lag 步、沿着 _log（我走过的路）跟着我走。
+## 当旧我走到我当年回溯的那一格（回溯点）时，它也复刻那次回溯：从目标再生出一个新副本，自己沿着我的新路继续走。
+## 所以回溯一次之后旧我会不断分叉变多（被弃的那段路每 L 步，就每 L 步多出一个旧我），直到把路塞满。
+## 历史不可违逆：旧我前进时不看阻挡，前方的当前自己或箱子都会被强行推动，
+## 箱子被顶到墙上就爆炸；当前自己被顶到墙上则挤爆（死亡，只能按 Z 撤销或 R 重来）。
+## 一步的动作分两拍演：先玩家走（0.085s），停顿 GHOST_DELAY（0.25s）让旧我蓄势，再让旧我滑过去（0.13s）；
 ## 逻辑在走成那一步时就一次算完，画面只是按时间线回放，所以撤销 / 回溯 / 重来永远对齐最终结果。
-## 撤销对每一步都有效（包括时间回溯本身）：撤销栈保存每次动作前的完整状态（棋盘 / 历史树 / 循环旧我），
+## 撤销对每一步都有效（包括时间回溯本身）：撤销栈保存每次动作前的完整状态（棋盘 / 历史树 / 旧我），
 ## 按 Z 或点「撤销」就原样退回上一个动作之前；只有重来 / 换关 / 被挤爆重来才会清空撤销栈。
 ## 顶栏「编辑」可进入游戏内关卡编辑器（把当前关卡当草稿，也可以从零设计）；自定义关卡存在 user://custom_levels.json，
 ## 可在选关面板的「自定义关卡」区直接游玩（不计入内置进度）。
@@ -19,15 +21,17 @@ const BOTTOM_H := 58.0
 ## 第 4 关（下标 3）讲回溯操作，第 5 关（下标 4）讲“因果效应”：平时一次只能推 1 个箱子，回溯后的记录不看阻挡、连锁推动。
 const TUTORIAL_BACKTRACK_LEVEL := 3
 const TUTORIAL_CAUSAL_LEVEL := 4
-const TUTORIAL_BACKTRACK_BODY := "按 Tab 或 C 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n走过的那段路会变成记录，之后你每走一步，\n它就沿旧路跟一步，还能替你推动挡路的箱子和自己。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
-const TUTORIAL_CAUSAL_BODY := "平时你一次只能推动 1 个箱子，两个箱子连在一起就推不动。\n但记录是历史的回声：它沿旧路向前、不看前方阻挡——\n由于因果效应，前面叠着几个箱子、还是你自己，都会被它连锁推走。\n箱子被顶到墙上会爆炸，你被顶到墙上爆炸则失败。"
+const TUTORIAL_BACKTRACK_BODY := "按 Tab 或 C 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n被跳过的那段路会留下一个旧我：它从那里出发重走那段路，落后你几步、沿你走过的路跟着你；\n当它走到你回溯的那一格时，它会复刻这次回溯——从原点再生出一个新副本，自己接着沿你的新路走。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
+const TUTORIAL_CAUSAL_BODY := "平时你一次只能推动 1 个箱子，两个箱子连在一起就推不动。\n但旧我是历史的回声：它沿旧路向前、不看前方阻挡——\n由于因果效应，前面叠着几个箱子、还是你自己，都会被它连锁推走。\n箱子被顶到墙上会爆炸，你被顶到墙上爆炸则失败。"
 const MOVE_TIME := 0.085
-## 玩家走完一步后，循环旧我（副本）起身跟步前的停顿：留出这段延迟，能一眼看清“先玩家、后副本”。
+## 玩家走完一步后，旧我（副本）起身跟步前的停顿：留出这段延迟，能一眼看清“先玩家、后副本”。
 const GHOST_DELAY := 0.25
-## 副本沿旧路滑到下一格的时间。
+## 副本沿我走过的路滑到下一格的时间。
 const GHOST_MOVE_TIME := 0.13
-## 副本瞬移落点 / 咬回起点时撞开占位者（当前自己或箱子），被撞者滑开的时间。
+## 副本不相邻跳动 / 挤开占位者（当前自己或箱子）时，被撞者滑开的时间。
 const GHOST_SHOVE_TIME := 0.10
+## 旧我走到回溯点时复刻回溯、从原点分出新副本的扩散光环总时长。
+const GHOST_FORK_FX_TIME := 0.34
 const SWIPE_DIST := 34.0
 const SAVE_PATH := "user://redivider_save.cfg"
 const SAVE_VERSION := 2
@@ -74,6 +78,18 @@ const C_ACCENT := Color("#f5b942")
 const C_DOOR_GLOW := Color(0.24, 0.86, 0.55, 0.14)
 const C_DOOR_BORDER := Color(0.35, 0.92, 0.62, 0.62)
 const C_DOOR_ARROW := Color(0.36, 0.95, 0.62, 0.92)
+# 机关（按钮 / 电线 / 门）：开着的门与按钮是浅绿色，电线没通电灰色、通电金色
+const C_MECH_GREEN := Color("#9ff0bd")
+const C_GATE_OPEN := Color("#a4efbf")
+const C_GATE_OPEN_EDGE := Color("#d6fbe6")
+## 关着的门：和开着的门同一张图，只是绿色深一档；再配 2.5D 凸边（左上亮 / 右下厚度暗边）
+const C_GATE_CLOSED := Color("#5da57f")
+const C_GATE_CLOSED_EDGE := Color("#8ed4ae")
+const C_WIRE_OFF := Color("#8d95a6")
+const C_WIRE_OFF_DARK := Color("#343b4c")
+const C_WIRE_ON := Color("#ffd166")
+const C_WIRE_ON_DARK := Color("#7c5210")
+const C_WIRE_SPARK := Color("#fff3c4")
 
 # ---- 逻辑状态 ----
 var _sok: Sokoban
@@ -83,6 +99,10 @@ var _custom_mode: bool = false
 var _current_rows: Array = []
 ## 当前关卡的单向门列表（每项 [x, y, axis, dir_x, dir_y]，贴在格子边界上，不占格子）。
 var _current_doors: Array = []
+## 当前关卡的机关：电线（每项 [ax, ay, bx, by]，格点坐标）/ 按钮格 [[x, y], ...] / 门格 [[x, y], ...]。
+var _current_wires: Array = []
+var _current_buttons: Array = []
+var _current_gates: Array = []
 var _current_name: String = ""
 var _custom_levels: Array = []
 var _custom_levels_path: String = CustomLevelsScript.SAVE_PATH
@@ -116,10 +136,17 @@ var _draw_ghost_override: Dictionary = {}
 ## 回放期间“还没起身、正在蓄势”的副本（num → true），用来画暖色蓄势光环。
 var _draw_ghost_waiting: Dictionary = {}
 
-# ---- 历史 / 循环旧我 ----
+# ---- 历史 / 旧我 ----
 var _history: HistoryTree
-## 循环旧我（衔尾蛇）：{num, cells: Array[Vector2i]（环上每一格，cells[0]=分叉点，cells[len]=旧路线尽头）,
-##   idx（当前在环上第几格，0..len-1）, len（环长 = 旧路线步数，走完 len 步就回到起点）, rewinds（回溯次数）}
+## 我实际走过的路径（绝对记录，只增不减）：_log[0] = 关卡开局站位，每走成一步 append 这一步的落点
+## （若旧我把我推走，再把这一格改成本回合结束时的最终站位）。回溯不删它——被跳过的那段路仍在记录里，
+## 旧我就沿着它重走。任意时刻玩家都在 _log 的最后一格。
+var _log: Array[Vector2i] = []
+## 回溯事件：每次确认回溯记一条 {t: 回溯点（当时的 _log 下标）, x: 回溯目标那一刻的 _log 下标}。
+## 旧我走到下标 t 时复刻这次回溯：从 x 生出一个新副本。
+var _rewind_events: Array[Dictionary] = []
+## 旧我：{num, lag（落后 _log 末尾多少步）, start（出生时所在的 _log 下标）}。
+## 位置恒等于 _log[_log.size()-1 - lag]；它沿着 _log 一格一格重走，对世界的影响和当年的我完全一样。
 var _remnants: Array[Dictionary] = []
 var _remnant_counter: int = 0
 ## 撤销栈：每次成功动作（正常移动 / 时间回溯）之前压入一份完整状态快照，撤销时原样弹出恢复。
@@ -148,6 +175,8 @@ var _tree_moved: bool = false
 var _tree_hover_id: int = -1
 ## 箱子爆炸特效：{cell: Vector2i, t: 0..1}
 var _blasts: Array[Dictionary] = []
+## 旧我分叉特效（旧我走到回溯点、从目标生出一个新副本）：{cell: Vector2i, t: 0..1}（t < 0 表示回放还没走到分叉那一刻）
+var _fork_fx: Array[Dictionary] = []
 var _toast_text: String = ""
 var _toast_col: Color = Color.WHITE
 var _toast_t: float = 0.0
@@ -174,6 +203,7 @@ var _dim: ColorRect
 var _level_label: Label
 var _moves_value: Label
 var _moves_pill: Control
+var _pushes_pill: Control
 var _pushes_value: Label
 var _undo_btn: Button
 var _tutorial_panel: PanelContainer
@@ -185,7 +215,6 @@ var _tutorial_body: Label
 var _win_panel: PanelContainer
 var _win_title: Label
 var _win_sub: Label
-var _win_stats: Label
 var _win_best: Label
 var _btn_win_next: Button
 var _select_panel: PanelContainer
@@ -198,13 +227,13 @@ var _moves_title: Label
 var _pushes_title: Label
 var _btn_levels: Button
 var _btn_restart: Button
-## 循环旧我（副本）跟步延迟开关：开 = 副本在玩家走完后停顿 GHOST_DELAY 再动；关 = 立即跟上。
+## 旧我（副本）跟步延迟开关：开 = 副本在玩家走完后停顿 GHOST_DELAY 再动；关 = 立即跟上。
 var _ghost_delay: bool = true
 var _btn_delay: Button
 ## 时间之树遮罩的透明度（0 = 完全透明，盘面全可见）与对应滑块。
 var _tree_mask_alpha: float = 0.62
 var _slider_mask: HSlider
-## 玩家被循环旧我挤爆后的死亡状态：定住不能动，只能按 Z 撤回或 R 重开。
+## 玩家被旧我挤爆后的死亡状态：定住不能动，只能按 Z 撤回或 R 重开。
 var _dead: bool = false
 
 
@@ -217,16 +246,19 @@ func _ready() -> void:
 	_build_overlay()
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	if EditorStateScript.playtest_rows.size() > 0:
-		# 从关卡编辑器点「试玩」进来：直接以自定义关卡身份玩编辑中的盘面（格子行 + 单向门）
+		# 从关卡编辑器点「试玩」进来：直接以自定义关卡身份玩编辑中的盘面（格子行 + 单向门 + 机关）
 		var test_rows: Array = EditorStateScript.playtest_rows
 		var test_doors: Array = EditorStateScript.playtest_doors
+		var test_wires: Array = EditorStateScript.playtest_wires
+		var test_buttons: Array = EditorStateScript.playtest_buttons
+		var test_gates: Array = EditorStateScript.playtest_gates
 		var test_name: String = EditorStateScript.playtest_name
 		EditorStateScript.clear_playtest()
-		_load_custom(test_rows, test_name, test_doors)
+		_load_custom(test_rows, test_name, test_doors, test_wires, test_buttons, test_gates)
 	elif EditorStateScript.has_open:
 		# 从编辑器点「返回游戏」：回到进入编辑器前的那一关
 		if EditorStateScript.open_custom:
-			_load_custom(EditorStateScript.open_rows, EditorStateScript.open_name, EditorStateScript.open_doors)
+			_load_custom(EditorStateScript.open_rows, EditorStateScript.open_name, EditorStateScript.open_doors, EditorStateScript.open_wires, EditorStateScript.open_buttons, EditorStateScript.open_gates)
 		else:
 			_load_level(EditorStateScript.open_index)
 	else:
@@ -273,6 +305,15 @@ func _load_level(index: int) -> void:
 	_current_doors = []
 	if Levels.LIST[_level_index].has("doors"):
 		_current_doors = (Levels.LIST[_level_index]["doors"] as Array).duplicate(true)
+	_current_wires = []
+	_current_buttons = []
+	_current_gates = []
+	if Levels.LIST[_level_index].has("wires"):
+		_current_wires = (Levels.LIST[_level_index]["wires"] as Array).duplicate(true)
+	if Levels.LIST[_level_index].has("buttons"):
+		_current_buttons = (Levels.LIST[_level_index]["buttons"] as Array).duplicate(true)
+	if Levels.LIST[_level_index].has("gates"):
+		_current_gates = (Levels.LIST[_level_index]["gates"] as Array).duplicate(true)
 	_current_name = String(Levels.LIST[_level_index]["name"])
 	_start_current_level()
 	if _level_index == TUTORIAL_BACKTRACK_LEVEL or _level_index == TUTORIAL_CAUSAL_LEVEL:
@@ -280,12 +321,16 @@ func _load_level(index: int) -> void:
 
 
 ## 以自定义关卡身份载入盘面（编辑器试玩 / 选关面板里的自定义关卡）：不弹教学窗，也不写入内置进度。
-## rows 只有格子内容；单向门放在格子边界上，通过 doors 单独传入（每项 [x, y, axis, dir_x, dir_y]）。
-func _load_custom(rows: Array, level_name: String, doors: Array = []) -> void:
+## rows 只有格子内容；单向门放在格子边界上，通过 doors 单独传入（每项 [x, y, axis, dir_x, dir_y]）；
+## 机关通过 wires（电线 [ax, ay, bx, by]，格点坐标）/ buttons（按钮格）/ gates（门格）传入，缺省为空。
+func _load_custom(rows: Array, level_name: String, doors: Array = [], wires: Array = [], buttons: Array = [], gates: Array = []) -> void:
 	_custom_mode = true
 	_level_index = 0
 	_current_rows = (rows as Array).duplicate()
 	_current_doors = (doors as Array).duplicate(true)
+	_current_wires = (wires as Array).duplicate(true)
+	_current_buttons = (buttons as Array).duplicate(true)
+	_current_gates = (gates as Array).duplicate(true)
 	_current_name = level_name if level_name.strip_edges() != "" else "未命名关卡"
 	_start_current_level()
 
@@ -302,7 +347,7 @@ func _start_current_level() -> void:
 	_queued_dir = Vector2i.ZERO
 	_facing = Sokoban.DOWN
 	_toast_t = 0.0
-	_sok.load_level(_current_rows, _current_doors)
+	_sok.load_level(_current_rows, _current_doors, _current_wires, _current_buttons, _current_gates)
 	_history.reset(_sok.player, _sok.boxes)
 	_reset_time_state()
 	_recalc_layout()
@@ -694,6 +739,8 @@ func _do_move(dir: Vector2i) -> void:
 	var old_player: Vector2i = _sok.player
 	# 先拍下动作前的完整状态：只有真的走成一步才压入撤销栈
 	var pre: Dictionary = _snapshot_state("move")
+	# 玩家动之前先把旧我此刻的位置同步给逻辑层：旧我站着的按钮此刻是踩下的
+	_sok.ghost_cells.assign(_ghost_cells_now())
 	var res: Dictionary = _sok.try_move(dir)
 	if not res["moved"]:
 		_start_bump(dir)
@@ -707,25 +754,33 @@ func _do_move(dir: Vector2i) -> void:
 	else:
 		_anim_box_from = NO_BOX
 		_anim_box_to = NO_BOX
+	# 我实际走过的路：先记下这一步的落点（下标 cur）；旧我随后推进时若把我推走，再把这一格改成最终站位
+	_log.append(_sok.player)
+	var cur: int = _log.size() - 1
 	# 本回合的回放时间线：0 → MOVE_TIME 播玩家的这一步（以及他推的箱子）。
 	var events: Array = []
 	events.append({"kind": "player", "from": old_player, "to": _sok.player, "start": 0.0, "dur": MOVE_TIME})
 	if res["pushed"]:
 		events.append({"kind": "box", "from": res["box_from"], "to": res["box_to"], "start": 0.0, "dur": MOVE_TIME})
-	# 记录每个副本在本回合开始前站的位置（回放从这里出发）。
+	# 这一步把按钮松开 / 踩下，导致某扇门刚好关在箱子上：箱子被夹爆（逻辑已移除，画面上等玩家走完这一步再炸开）
+	for cc in (res.get("crushed", []) as Array):
+		events.append({"kind": "explode", "cell": cc, "start": MOVE_TIME})
+		_spawn_blast(cc, MOVE_TIME)
+	# 记录每个旧我在本回合开始前站的位置（回放从这里出发）
 	var start_ghosts: Array = []
 	for g in _remnants:
-		start_ghosts.append({"num": int(g["num"]), "from": _remnant_cell(g)})
+		start_ghosts.append({"num": int(g["num"]), "from": _log[cur - 1 - int(g["lag"])]})
 	var ghost_first_start: Dictionary = {}
-	# 循环旧我：你每走成一步，它们也沿旧路跟一步（可能把当前的自己推走）。
+	# 旧我：你每走成一步，它们也沿 _log 跟一步（可能把当前的自己推走；走到回溯点还会分出新副本）。
 	# 逻辑立即结算，动作写进回放时间线，但要等玩家走完并停顿 GHOST_DELAY 后才开始播放。
 	if not _remnants.is_empty():
 		var ghost_delay: float = GHOST_DELAY if _ghost_delay else 0.0
-		if _advance_ghosts(events, MOVE_TIME + ghost_delay, ghost_first_start):
+		if _advance_ghosts(events, MOVE_TIME + ghost_delay, ghost_first_start, cur):
 			return
 		_sok.clear_history()
+	_log[cur] = _sok.player
 	# 正常移动必定创建历史：记录所有移动结算完毕后的盘面。
-	_history.record_move(dir, res["pushed"], _sok.player, _sok.boxes, _sok.moves, _sok.pushes)
+	_history.record_move(dir, res["pushed"], _sok.player, _sok.boxes, _sok.moves, _sok.pushes, cur)
 	_turn = _build_turn(old_player, pre["boxes"], events, start_ghosts, ghost_first_start)
 	_refresh_hud()
 
@@ -825,6 +880,8 @@ func _flush_turn() -> void:
 	_kill_anim()
 	for b in _blasts:
 		b["t"] = maxf(0.0, float(b["t"]))
+	for e in _fork_fx:
+		e["t"] = maxf(0.0, float(e["t"]))
 
 
 func _on_anim_finished() -> void:
@@ -883,13 +940,14 @@ func _on_undo() -> void:
 	_confetti_active = false
 	_confetti.clear()
 	_blasts.clear()
+	_fork_fx.clear()
 	_facing = Sokoban.DOWN
 	_dead = false
 	_restore_state(snap)
 	_refresh_hud()
 	queue_redraw()
 	if String(snap["kind"]) == "jump":
-		_flash_msg("已撤销时间回溯：回到回溯前的时间线（循环旧我一并撤销）", Color("#ffcf80"), 2.0)
+		_flash_msg("已撤销时间回溯：回到回溯前的时间线（旧我一并撤销）", Color("#ffcf80"), 2.0)
 
 
 ## 撤销栈是否还有可撤销的动作（含时间回溯）。
@@ -897,7 +955,7 @@ func _can_undo() -> bool:
 	return not _undo_stack.is_empty()
 
 
-## 拍下此刻的完整状态快照：棋盘、历史树（含分支挂载关系）、循环旧我及其编号。kind = "move" / "jump"。
+## 拍下此刻的完整状态快照：棋盘、历史树（含分支挂载关系）、我的路径 _log、回溯事件、旧我及其编号。kind = "move" / "jump"。
 func _snapshot_state(kind: String) -> Dictionary:
 	return {
 		"kind": kind,
@@ -906,19 +964,28 @@ func _snapshot_state(kind: String) -> Dictionary:
 		"moves": _sok.moves,
 		"pushes": _sok.pushes,
 		"history": _history.snapshot(),
+		"log": _log.duplicate(),
+		"rewind_events": _rewind_events.duplicate(true),
 		"remnants": _remnants.duplicate(true),
 		"remnant_counter": _remnant_counter,
 	}
 
 
-## 按快照原样恢复（撤销 = 弹出最近一次动作前的快照）：棋盘、历史树、循环旧我全部回到那一刻。
+## 按快照原样恢复（撤销 = 弹出最近一次动作前的快照）：棋盘、历史树、路径、回溯事件、旧我全部回到那一刻。
 func _restore_state(snap: Dictionary) -> void:
 	_sok.set_state(snap["player"], snap["boxes"], int(snap["moves"]), int(snap["pushes"]))
 	_history.restore(snap["history"])
+	_log.assign(snap.get("log", [_sok.player]))
+	_rewind_events.clear()
+	for ev in (snap.get("rewind_events", []) as Array).duplicate(true):
+		_rewind_events.append(ev)
 	_remnants.clear()
 	for g in (snap["remnants"] as Array).duplicate(true):
 		_remnants.append(g)
 	_remnant_counter = int(snap["remnant_counter"])
+	# 盘面与旧我都恢复完再按恢复后的旧我位置重算按钮 / 门（set_state 时旧我还没恢复回来）
+	_sok.ghost_cells.assign(_ghost_cells_now())
+	_sok._init_mechanisms()
 
 
 func _on_restart() -> void:
@@ -927,7 +994,7 @@ func _on_restart() -> void:
 	_restart_level(false)
 
 
-## 切换循环旧我（副本）的跟步延迟开关。
+## 切换旧我（副本）的跟步延迟开关。
 func _on_toggle_ghost_delay() -> void:
 	_ghost_delay = not _ghost_delay
 	_btn_delay.text = "延迟：开" if _ghost_delay else "延迟：关"
@@ -951,7 +1018,7 @@ func _restart_level(crushed: bool = false) -> void:
 	_refresh_hud()
 	queue_redraw()
 	if crushed:
-		_flash_msg("你被循环的旧我挤爆了！本关重新开始", Color("#ff9a9a"), 2.4)
+		_flash_msg("你被旧我挤爆了！本关重新开始", Color("#ff9a9a"), 2.4)
 
 
 func _on_next() -> void:
@@ -978,7 +1045,7 @@ func _on_custom_level_selected(index: int) -> void:
 	if index < 0 or index >= _custom_levels.size():
 		return
 	var item: Dictionary = _custom_levels[index]
-	_load_custom(item["rows"], String(item["name"]), item.get("doors", []))
+	_load_custom(item["rows"], String(item["name"]), item.get("doors", []), item.get("wires", []), item.get("buttons", []), item.get("gates", []))
 
 
 func _on_editor_from_select() -> void:
@@ -996,7 +1063,7 @@ func _open_editor() -> void:
 
 ## 把当前关卡与“返回游戏时该回哪一关”的信息交给编辑器（测试里单独调用它检查状态）。
 func _prepare_editor_state() -> void:
-	EditorStateScript.set_open_game_level(_current_rows, _current_name, _custom_mode, _level_index, _current_doors)
+	EditorStateScript.set_open_game_level(_current_rows, _current_name, _custom_mode, _level_index, _current_doors, _current_wires, _current_buttons, _current_gates)
 
 
 func _goto_editor() -> void:
@@ -1015,7 +1082,7 @@ func _flash_msg(text: String, col: Color, dur: float = 1.5) -> void:
 
 
 # =====================================================================
-#  时间回溯：光标 / 确认分叉 / 循环旧我（衔尾蛇）
+#  时间回溯：光标 / 确认分叉 / 旧我（落后的影子）
 # =====================================================================
 
 ## Tab：普通盘面 ↔ 时间回溯模式（同一个盘面；时间模式只移动历史光标，不改盘面、不建节点）。
@@ -1036,7 +1103,7 @@ func _on_tab_pressed() -> void:
 		if _time_path.size() <= 1:
 			_flash_msg("还没走过一步：先回棋盘走几步，再回来回溯", Color("#ffcf80"), 2.2)
 		else:
-			_flash_msg("时间回溯：按 Q 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（之后那一段旧路线会打结成循环旧我）；按 X 打开时间之树", Color("#8fe0bd"), 2.8)
+			_flash_msg("时间回溯：按 Q 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（被跳过的那段路会留下一个重走它的旧我）；按 X 打开时间之树", Color("#8fe0bd"), 2.8)
 	else:
 		_view = VIEW_NORMAL
 		_time_path.clear()
@@ -1095,7 +1162,8 @@ func _preview_stands_on_box() -> bool:
 ## 时间模式 Enter：确认回溯到光标所在的那一步（必须比现在更早）。
 ## 回溯完成时：世界（箱子、步数、推箱数）回到光标那一步，但玩家操控的角色不会跟着回溯——它留在原地不动。
 ## 如果光标那一步有箱子正占着原地不动的自己脚下这一格：箱子不挤开也不挤爆，人直接站在箱子上（再走一步就下来，箱子留在原地）。
-## 旧时间线上“这一步之后直到你跳走前”的整段路线从此打结成环，变成灰色循环旧我（从这一步的位置出发）；
+## 这一刻成为新的回溯事件：旧我走到回溯点（现在这一步的 _log 下标）时复刻回溯，从目标（光标那一步的 _log 下标）生出一个新副本；
+## 当场也立刻从目标生出一个旧我：它重走被跳过的那段路，落后 cur - x_log 步沿 _log 跟着我。
 ## 历史树在这一步下挂出新的分叉（跳转节点，站位 = 原地不动的你），旧分支节点保留但不再挂在当前时间线上。
 func _confirm_time_jump() -> void:
 	if (_view != VIEW_TIME and _view != VIEW_TREE) or _time_path.is_empty():
@@ -1112,60 +1180,34 @@ func _confirm_time_jump() -> void:
 	var suffix: Array[int] = []
 	for k in range(_scrub_idx + 1, _time_path.size()):
 		suffix.append(_time_path[k])
-	# 轨迹（过去的自己）：从折返点出发，沿被跳过的旧路线走到跳走点，这段路会按原样重演；
-	# 走到尽头时“过去的自己”会复刻你当初的折返，递归地再折返到更早的折返点（看起来像无限循环，实则层层递进、层数有限）。
-	var cells: Array[Vector2i] = []
-	cells.append(x["player"])
-	for nid in suffix:
-		cells.append(_history.nodes[nid]["player"])
-	var n: int = suffix.size()
 	# 世界回到光标那一步的箱子分布；若有一只箱子正好占着原地不动的自己脚下这一格，箱子照常保留，人站在它上面。
 	var kept: Array[Vector2i] = []
 	for b in x["boxes"]:
 		if not kept.has(b):
 			kept.append(b)
 	var on_box: bool = kept.has(stay)
+	# 回溯点 = 现在这一刻的 _log 下标；回溯目标 = 光标那一步对应的 _log 下标（节点.player == _log[log_idx]）
+	var cur: int = _log.size() - 1
+	var x_log: int = int(x.get("log_idx", 0))
 	# 旧分支从分叉点摘下来（节点仍保留在历史里），换上新分叉
 	_undo_stack.append(pre)
 	_history.detach_child(x_id, suffix[0])
-	_history.add_jump(x_id, stay, kept, int(x["moves"]), int(x["pushes"]))
-	# 回退已有旧我：回溯到更早的某一步时，已有的旧我都要回到它们当时所在的位置——
-	# 「诞生于回溯目标之后」的旧我回到各自环的起点（等于还没开始走），
-	# 「诞生于回溯目标之前」的旧我则回退到它们在那一刻已经走了的步数对应位置（idx 回退、折返次数相应减少）。
-	# 旧我的步数用 moves 差来算（moves 只在真正走一步时 +1，jump 回溯节点不 +1），
-	# 这样无论中间经历过多少次回溯、夹杂多少个 jump，都不会把 jump 误算成旧我的步数。
-	var _back_moves: int = int(x["moves"])
-	for _g in _remnants:
-		var _bm: int = int(_g["born_moves"])
-		var _glen: int = int(_g["len"])
-		if _bm >= _back_moves:
-			# 诞生于本次回溯目标之后：当时这条旧我还不存在，回退到环起点（一步都还没走）
-			_g["idx"] = 0
-			_g["rewinds"] = 0
-			continue
-		var _steps: int = _back_moves - _bm
-		if _glen > 0:
-			_g["idx"] = _steps % _glen
-			_g["rewinds"] = _steps / _glen
+	_history.add_jump(x_id, stay, kept, int(x["moves"]), int(x["pushes"]), cur)
+	# 记下这次回溯：之后任何旧我走到回溯点（_log 下标 cur）时都会复刻它，从 x_log 生出一个新副本
+	_rewind_events.append({"t": cur, "x": x_log})
+	# 当场生出一个旧我：从回溯目标出发、落后 cur - x_log 步沿 _log 重走那段被跳过的路
 	_remnant_counter += 1
 	var g: Dictionary = {
 		"num": _remnant_counter,
-		"cells": cells,
-		"idx": 0,
-		"len": n,
-		"rewinds": 0,
-		# 这条轨迹诞生于历史树的哪一层（折返点的 depth / moves）。回溯预览时，只要光标那一步走到了
-		# 这一层，就说明“过去的自己”在当时已经存在，要把它当时站的位置一并画出来。
-		# 注意：旧我的步数必须用 moves 差来算，而不是 depth 差——depth 在 jump 节点也会 +1，
-		# 但旧我只在玩家真正「走一步」（move 节点）时才跟一步；多次回溯后中间会夹杂多个 jump，
-		# 用 depth 差会把这些 jump 误算成旧我的步数，导致越早诞生的旧我落后得越多。
-		"born_depth": int(x["depth"]),
-		"born_moves": int(x["moves"]),
+		"lag": cur - x_log,
+		"start": x_log,
 	}
 	_remnants.append(g)
 	# 回溯完成：世界（箱子、步数、推箱数）回到光标节点，玩家操控的这个自己跳回那一步的位置；
 	# 被跳过的旧路线作为“轨迹（过去的自己）”重演。玩家原先的步数撤销栈已过期（清空），
 	# 但主场景的撤销栈保留：按 Z 可以撤销这次回溯本身，退回原来的时间线。
+	# 新生的旧我此刻站在回溯目标格上：先同步给逻辑层，set_state 重算机关时它就能踩按钮 / 压住门。
+	_sok.ghost_cells.assign(_ghost_cells_now())
 	_sok.set_state(stay, kept, int(x["moves"]), int(x["pushes"]))
 	_kill_anim()
 	_queued_dir = Vector2i.ZERO
@@ -1180,89 +1222,81 @@ func _confirm_time_jump() -> void:
 	_refresh_hud()
 	queue_redraw()
 	if on_box:
-		_flash_msg("已回溯到第 %d 步：你留在原地，站在了脚下的箱子上（再走一步就下来，箱子留在原地）；%d 号循环旧我从那时出发，%d 步一循环" % [int(x["depth"]), int(g["num"]), n], Color("#8fe0bd"), 3.2)
+		_flash_msg("已回溯到第 %d 步：你留在原地，站在了脚下的箱子上（再走一步就下来，箱子留在原地）；%d 号旧我从那时出发，落后你 %d 步重走那段路" % [int(x["depth"]), int(g["num"]), int(g["lag"])], Color("#8fe0bd"), 3.2)
 	else:
-		_flash_msg("已回溯到第 %d 步：世界回去了、你留在原地；%d 号循环旧我从那时出发，%d 步一循环，你每走一步它跟一步" % [int(x["depth"]), int(g["num"]), n], Color("#8fe0bd"), 3.0)
+		_flash_msg("已回溯到第 %d 步：世界回去了、你留在原地；%d 号旧我从那时出发，落后你 %d 步重走那段路，走到回溯点时会再分出一个副本" % [int(x["depth"]), int(g["num"]), int(g["lag"])], Color("#8fe0bd"), 3.2)
 	# 极端情况：回溯后的盘面恰好同时满足“箱子都在箱子终点 + 你站在玩家终点”，直接判定通关
 	if _sok.won:
 		_begin_win()
 
 
-## 你走成一步后：所有循环旧我沿各自的环前进一格。
-## 逻辑立即结算；每个动作同时写进本回合的回放时间线 events，由画面按时间播放（先玩家、停顿后副本）。
-## t0 = 副本起身的时间点（玩家走完 + GHOST_DELAY）；ghost_first_start 记录每个副本的起身时间。
+## 你走成一步后：所有旧我沿我走过的路（_log）前进一格——各自总是落后 lag 步，位置 = _log[cur - lag]。
+## 逻辑立即结算；每个动作同时写进本回合的回放时间线 events，由画面按时间播放（先玩家、停顿后旧我）。
+## t0 = 旧我起身的时间点（玩家走完 + GHOST_DELAY）；ghost_first_start 记录每个旧我的起身时间。
+## 某个旧我这一步落脚在回溯点（事件的 t == cur - lag）时，它复刻那次回溯：从目标 x 立刻生出一个新副本
+## （新副本落后 cur - x 步，从下一回合才开始走）；它自己继续沿 _log 往前走（也就是沿着我回溯后的新路走）。
 ## 返回是否把当前的自己挤爆（此时进入死亡状态：动不了，只能 Z 撤回或 R 重开）。
-func _advance_ghosts(events: Array, t0: float, ghost_first_start: Dictionary) -> bool:
+func _advance_ghosts(events: Array, t0: float, ghost_first_start: Dictionary, cur: int) -> bool:
 	var exploded: int = 0
-	# 旧我走到环终点后「咬尾」折返回起点的时刻：紧跟「滑到终点」结束（不再额外停顿），
-	# 让旧我到达终点的那一刻就立即瞬移回起点，而不是先停在终点、下一步才瞬移。
-	var t_bite: float = t0 + GHOST_MOVE_TIME
+	var moving: int = _remnants.size()   # 本回合只推进一开始就在场的旧我；刚分出的新副本从下一回合开始走
+	# 旧我此刻所在格（与 _remnants 一一对应）：本回合开始前都还在原位；旧我和玩家、箱子一样能踩按钮 / 压住门
+	var gcells: Array[Vector2i] = []
 	for g in _remnants:
-		ghost_first_start[int(g["num"])] = t0
-		var r: Dictionary = _advance_one_ghost(g, events, t0, t_bite)
+		gcells.append(_log[cur - 1 - int(g["lag"])])
+	for gi in moving:
+		var g: Dictionary = _remnants[gi]
+		var num: int = int(g["num"])
+		var lag: int = int(g["lag"])
+		var from_cell: Vector2i = _log[cur - 1 - lag]
+		var to_cell: Vector2i = _log[cur - lag]
+		var d: Vector2i = to_cell - from_cell
+		var adjacent: bool = absi(d.x) + absi(d.y) == 1
+		if adjacent:
+			events.append({"kind": "ghost", "num": num, "from": from_cell, "to": to_cell, "start": t0, "dur": GHOST_MOVE_TIME})
+		elif d != Vector2i.ZERO:
+			events.append({"kind": "ghost_snap", "num": num, "from": from_cell, "to": to_cell, "start": t0})
+		ghost_first_start[num] = t0
+		# 先把这个旧我挪到落点、同步给逻辑层，再结算它推开的占位者：按钮 / 门按旧我的新位置判定
+		gcells[gi] = to_cell
+		_sok.ghost_cells.assign(gcells)
+		var r: Dictionary = _ghost_step(from_cell, to_cell, events, t0)
 		if r["crush"]:
 			# 任何一个自己（被挤到墙 / 逆向门上 = 历史被抹除 = 祖父悖论）→ 死亡：
 			# 不重开、不弹窗，玩家定住，只能按 Z 撤回或 R 重开。
+			_log[cur] = _sok.player
 			_kill_anim()
 			_dead = true
-			_flash_msg("你被循环的旧我挤爆了！按 Z 撤回，或按 R 重新开始", Color("#ff9a9a"), 2.6)
+			_flash_msg("你被旧我挤爆了！按 Z 撤回，或按 R 重新开始", Color("#ff9a9a"), 2.6)
 			return true
 		exploded += (r["exploded"] as Array).size()
+		# 落脚在回溯点：复刻那次回溯——从目标 x 生出一个新副本（落后 cur - x 步）
+		var landed: int = cur - lag
+		var arrive: float = t0 + (GHOST_MOVE_TIME if (adjacent or d == Vector2i.ZERO) else 0.0)
+		for ev in _rewind_events:
+			if int(ev["t"]) != landed:
+				continue
+			var x: int = int(ev["x"])
+			_remnant_counter += 1
+			_remnants.append({"num": _remnant_counter, "lag": cur - x, "start": x})
+			var spawn_cell: Vector2i = _log[x]
+			gcells.append(spawn_cell)
+			events.append({"kind": "ghost_snap", "num": _remnant_counter, "from": spawn_cell, "to": spawn_cell, "start": arrive})
+			_spawn_fork_fx(spawn_cell, arrive)
+	# 本回合所有旧我都走完：按它们的新位置重算按钮 / 门（也覆盖没推动任何东西、只是踩上 / 离开按钮或门格的情况）
+	_sok.ghost_cells.assign(gcells)
+	_sok._recompute_mechanisms(true)
 	if exploded > 0:
 		_flash_msg("过去的自己把箱子顶到了墙上：箱子爆炸 ×%d" % exploded, Color("#ffb27a"), 1.8)
 	return false
 
 
-## 单个循环旧我前进一步：走到环上的下一格；若走到旧路线尽头（idx + 1 == len），
-## 立刻瞬间回到环的起点（衔尾蛇回头，回溯的冲击同样会撞开起点上的东西）。
-## 返回 {crush, exploded}；动作同时写入回放时间线 events（滑步 / 瞬移 / 推人推箱 / 爆炸）。
-func _advance_one_ghost(g: Dictionary, events: Array, t_slide: float, t_bite: float) -> Dictionary:
-	var out := {"crush": false, "exploded": [] as Array}
-	var cells: Array = g["cells"]
-	var n: int = int(g["len"])
-	if n <= 0 or cells.size() < 2:
-		return out
-	var num: int = int(g["num"])
-	var idx: int = clampi(int(g["idx"]), 0, n - 1)
-	var from_cell: Vector2i = cells[idx]
-	var to_cell: Vector2i = cells[idx + 1]
-	var d: Vector2i = to_cell - from_cell
-	if absi(d.x) + absi(d.y) == 1:
-		# 相邻格：副本沿旧路滑过去
-		events.append({"kind": "ghost", "num": num, "from": from_cell, "to": to_cell, "start": t_slide, "dur": GHOST_MOVE_TIME})
-	else:
-		# 不相邻：瞬间出现在落点
-		events.append({"kind": "ghost_snap", "num": num, "from": from_cell, "to": to_cell, "start": t_slide})
-	var step_res: Dictionary = _ghost_step(from_cell, to_cell, events, t_slide)
-	if step_res["crush"]:
-		out["crush"] = true
-		return out
-	for cell in step_res["exploded"]:
-		(out["exploded"] as Array).append(cell)
-	if idx + 1 == n:
-		# 走到这条轨迹的尽头（当初跳走的那一点）：复刻当初的折返——跳回折返点重演。
-		# 只要时间正着走就永远循环（“看起来无限循环”），不会因为折返次数用完而消失；
-		# 它要消失，只能是你主动回溯到它还没诞生的时刻之前（由 _confirm_time_jump 决定是否保留这条轨迹）。
-		var back_res: Dictionary = _ghost_step(to_cell, cells[0], events, t_bite)
-		if back_res["crush"]:
-			out["crush"] = true
-			return out
-		for cell in back_res["exploded"]:
-			(out["exploded"] as Array).append(cell)
-		events.append({"kind": "ghost_snap", "num": num, "from": to_cell, "to": cells[0], "start": t_bite})
-		g["idx"] = 0
-		g["rewinds"] = int(g["rewinds"]) + 1
-	else:
-		g["idx"] = idx + 1
-	return out
-
-
 ## 旧我从 from_cell 走到 to_cell（逻辑立即结算，占位者被推的动作写进回放时间线 events）：
 ## - 相邻格：按 push_chain 强行推进（前方是当前自己或箱子都会被推着走，贴墙的箱子爆炸、贴墙的自己被挤爆）；
-## - 不相邻（衔尾蛇回头 / 因被推而记录不连续的路线）：瞬移落点；落点有人或箱子时，朝行进方向撞开。
+## - 不相邻（我当年被旧我推走，导致路径记录里出现不连续的位移）：瞬移到落点；落点有人或箱子时，朝行进方向撞开。
 func _ghost_step(from_cell: Vector2i, to_cell: Vector2i, events: Array, t_start: float) -> Dictionary:
 	var out := {"ok": true, "crush": false, "exploded": [] as Array, "pushed_player": false, "pushed_boxes": 0}
-	if _sok.is_wall(to_cell):
+	# 落点被墙或关着的门占着：旧我这一步什么也推不动（它只是重走旧路，不硬闯）
+	if _sok.is_solid(to_cell):
 		return out
 	var d: Vector2i = to_cell - from_cell
 	if d == Vector2i.ZERO:
@@ -1307,28 +1341,86 @@ func _record_shove(out: Dictionary, res: Dictionary, events: Array, t_start: flo
 		})
 
 
-# ---------------------------------------------------------------- 循环旧我状态
+# ---------------------------------------------------------------- 旧我状态
 
 func _reset_time_state() -> void:
 	_remnants.clear()
 	_remnant_counter = 0
 	_blasts.clear()
+	_fork_fx.clear()
+	_rewind_events.clear()
+	_log.clear()
+	_log.append(_sok.player)
 	_time_path.clear()
 	_scrub_idx = 0
 	_scrub_wheel_accum = 0.0
 	_undo_stack.clear()
+	# 旧我全部清空：机关按没有旧我重算（否则重开时会残留上一局旧我踩着的按钮 / 压住的门）
+	_sok.ghost_cells.clear()
+	_sok._init_mechanisms()
 
 
+## 旧我此刻站在 _log 的第几格（它总是落后 lag 步）。
+func _remnant_log_idx(g: Dictionary) -> int:
+	return (_log.size() - 1) - int(g["lag"])
+
+
+## 旧我此刻所在的格子。
 func _remnant_cell(g: Dictionary) -> Vector2i:
-	var cells: Array = g["cells"]
-	if cells.is_empty():
+	if _log.is_empty():
 		return Vector2i.ZERO
-	return cells[clampi(int(g["idx"]), 0, cells.size() - 1)]
+	return _log[clampi(_remnant_log_idx(g), 0, _log.size() - 1)]
+
+
+## 当前时刻所有旧我所在的格子（与 _remnants 一一对应，可重复）；同步给 _sok.ghost_cells，让旧我和玩家、箱子一样能踩按钮 / 压住门。
+func _ghost_cells_now() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if _log.is_empty():
+		return out
+	for g in _remnants:
+		out.append(_remnant_cell(g))
+	return out
+
+
+## 世界走到 _log 第 at_log_idx 格的那一刻，已经出生的旧我所在格子的列表（回溯预览用）。
+func _ghost_cells_at(at_log_idx: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for g in _remnants:
+		var i: int = _remnant_idx_at(g, at_log_idx)
+		if i >= 0:
+			out.append(_log[i])
+	return out
+
+
+## 回溯预览：在世界走到 _log[at_log_idx] 的那一刻，这个旧我站在 _log 的第几格；那一刻它还没出生就返回 -1。
+## 旧我在 cur = start + lag 的那一刻出生（start = 它出生的 _log 下标），之后位置 = _log[cur - lag]。
+func _remnant_idx_at(g: Dictionary, at_log_idx: int) -> int:
+	var born: int = int(g["start"]) + int(g["lag"])
+	if at_log_idx < born:
+		return -1
+	var i: int = at_log_idx - int(g["lag"])
+	if i < 0 or i >= _log.size():
+		return -1
+	return i
+
+
+## 在世界走到 _log[at_log_idx] 的那一刻，已经出生的旧我数量。
+func _alive_remnant_count(at_log_idx: int) -> int:
+	var c: int = 0
+	for g in _remnants:
+		if at_log_idx >= int(g["start"]) + int(g["lag"]):
+			c += 1
+	return c
 
 
 ## 生成一次箱子爆炸特效；delay > 0 表示逻辑虽已结算，但要等回放走到那一刻（t 从 -delay 倒数到 0）才真正炸开。
 func _spawn_blast(cell: Vector2i, delay: float = 0.0) -> void:
 	_blasts.append({"cell": cell, "t": -maxf(delay, 0.0)})
+
+
+## 生成一次旧我分叉特效（回溯点处冒出新副本）；delay > 0 表示逻辑虽已结算，但要等回放走到分叉那一刻才出现。
+func _spawn_fork_fx(cell: Vector2i, delay: float = 0.0) -> void:
+	_fork_fx.append({"cell": cell, "t": -maxf(delay, 0.0)})
 
 
 # =====================================================================
@@ -1405,6 +1497,7 @@ func _build_hud() -> void:
 	_moves_title = mv[2]
 	var ps := _make_stat_pill("推箱")
 	stats.add_child(ps[0])
+	_pushes_pill = ps[0]
 	_pushes_value = ps[1]
 	_pushes_title = ps[2]
 
@@ -1475,7 +1568,7 @@ func _build_hud() -> void:
 	delay_anchor.offset_top = 14.0 + 64.0 + 12.0 + 48.0
 	delay_anchor.offset_bottom = 14.0 + 64.0 + 12.0 + 48.0 + 40.0
 	_btn_delay = _make_button("延迟：开", false, 124, 40)
-	_btn_delay.tooltip_text = "开关循环旧我的跟步延迟：关掉后副本立即跟上，通关演示更快"
+	_btn_delay.tooltip_text = "开关旧我的跟步延迟：关掉后副本立即跟上，通关演示更快"
 	_btn_delay.pressed.connect(_on_toggle_ghost_delay)
 	delay_anchor.add_child(_btn_delay)
 	_btn_delay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -1512,23 +1605,21 @@ func _refresh_hud() -> void:
 		_moves_pill.visible = true
 		_moves_title.text = "回溯"
 		_moves_value.text = "%d/%d" % [_scrub_idx + 1, maxi(_time_path.size(), 1)]
-		_pushes_title.text = "循环"
-		_pushes_value.text = str(_remnants.size())
+		_pushes_pill.visible = true
+		_pushes_title.text = "旧我"
+		# 只数这一刻已经出生的旧我（光标停在过去时，那一刻还没出生的旧我不算）
+		var at_log: int = _log.size() - 1
+		if _view != VIEW_NORMAL and not _time_path.is_empty():
+			at_log = int(_preview_node().get("log_idx", 0))
+		_pushes_value.text = str(_alive_remnant_count(at_log))
 	else:
-		# 正常游戏不展示步数（按需求去掉计步数，不给玩家看）；内部仍更新数值以保持状态一致
+		# 正常游戏不展示步数与推箱数（按需求去掉统计，不给玩家看）；内部仍更新数值以保持状态一致
 		_moves_pill.visible = false
 		_moves_title.text = "步数"
 		_moves_value.text = str(_sok.moves)
+		_pushes_pill.visible = false
 		_pushes_title.text = "推箱"
 		_pushes_value.text = str(_sok.pushes)
-
-
-## 循环旧我的环长说明，例如“1 号 6 步、2 号 4 步一循环”。
-func _loop_desc() -> String:
-	var parts: Array[String] = []
-	for g in _remnants:
-		parts.append("%d 号 %d 步" % [int(g["num"]), int(g["len"])])
-	return "、".join(parts) + "一循环"
 
 
 # =====================================================================
@@ -1575,11 +1666,8 @@ func _build_overlay() -> void:
 	_win_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wv.add_child(_win_sub)
 	var spacer1 := Control.new()
-	spacer1.custom_minimum_size = Vector2(0, 4)
+	spacer1.custom_minimum_size = Vector2(0, 8)
 	wv.add_child(spacer1)
-	_win_stats = _make_label("", 25, C_TEXT, true)
-	_win_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	wv.add_child(_win_stats)
 	_win_best = _make_label("", 16, Color("#8fa3c6"))
 	_win_best.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wv.add_child(_win_best)
@@ -1810,7 +1898,6 @@ func _show_win_overlay() -> void:
 			_win_sub.text = "第 %d 关 · %s" % [_level_index + 1, _current_name]
 		_win_best.text = ""
 		_btn_win_next.text = "回到第一关" if is_last else "下一关 →"
-	_win_stats.text = "推箱 %d" % _sok.pushes
 	_dim.visible = true
 	_select_panel.visible = false
 	_win_panel.visible = true
@@ -1992,6 +2079,18 @@ func _process(delta: float) -> void:
 			if bt >= 1.0:
 				_blasts.remove_at(i)
 		i -= 1
+	# 旧我分叉特效（同样用负 t 倒数等待回放走到分叉那一刻）
+	var j: int = _fork_fx.size() - 1
+	while j >= 0:
+		var jt: float = float(_fork_fx[j]["t"])
+		if jt < 0.0:
+			_fork_fx[j]["t"] = minf(0.0, jt + delta)
+		else:
+			jt += delta / GHOST_FORK_FX_TIME
+			_fork_fx[j]["t"] = jt
+			if jt >= 1.0:
+				_fork_fx.remove_at(j)
+		j -= 1
 	if _toast_t > 0.0:
 		_toast_t = maxf(0.0, _toast_t - delta)
 	queue_redraw()
@@ -2207,7 +2306,7 @@ func _draw_tree_view(vs: Vector2) -> void:
 		draw_colored_polygon(tri, tri_col)
 
 
-## 收集每条被放弃的旧分支上与回溯光标同一时间（同深度）的节点 id —— 供正三角指示器标注"循环走到哪一部分"。
+## 收集每条被放弃的旧分支上与回溯光标同一时间（同深度）的节点 id —— 供正三角指示器标注"旧分支走到哪一部分"。
 ## 旧分支都是线性链：从链头（depth 最小）往后走 (光标深度 - 链头深度) 步即对应节点；
 ## 光标时间早于链头时该分支还没开始，跳过；光标时间超出链尾（在分支终点的右面）时，
 ## 三角形停在分支最后一个节点上，表示这条旧时间线已经走完。
@@ -2278,72 +2377,8 @@ func _draw_board() -> void:
 		var glow := Color(0.42, 0.82, 1.0, 0.30 + 0.25 * tp)
 		draw_style_box(_sb(Color(0.30, 0.75, 1.0, 0.05 + 0.04 * tp), 24, 5, glow), panel.grow(3.0))
 
-	# 地板 / 目标点（严格直角网格：每个格子是纯色方块，格子间画细网格线）
-	for r in gh:
-		for c in gw:
-			var cell := Vector2i(c, r)
-			if _sok.is_wall(cell):
-				continue
-			var rect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
-			var floor_col: Color = C_FLOOR_A if ((c + r) % 2 == 0) else C_FLOOR_B
-			draw_rect(rect, floor_col)
-			if _sok.is_goal(cell):
-				var center := rect.get_center()
-				var pulse: float = 0.5 + 0.5 * sin(_time * 2.6 + float(c + r) * 0.6)
-				draw_circle(center, _ts * 0.26, Color(0.96, 0.73, 0.26, 0.09 + 0.07 * pulse))
-				draw_arc(center, _ts * 0.17, 0.0, TAU, 36, Color(0.96, 0.73, 0.26, 0.72 + 0.28 * pulse), _ts * 0.065, true)
-				draw_circle(center, _ts * 0.062, Color(1.0, 0.83, 0.45, 0.95))
-			# 玩家终点：青色双环 + 菱形，和箱子终点的金色圆环区分开；必须玩家操控的角色亲自站上去
-			if _sok.is_player_goal(cell):
-				var pcenter := rect.get_center()
-				var ppulse: float = 0.5 + 0.5 * sin(_time * 2.6 + float(c + r) * 0.6)
-				draw_circle(pcenter, _ts * 0.31, Color(0.36, 0.80, 1.0, 0.10 + 0.08 * ppulse))
-				draw_arc(pcenter, _ts * 0.22, 0.0, TAU, 36, Color(0.55, 0.86, 1.0, 0.78 + 0.22 * ppulse), _ts * 0.07, true)
-				var dr: float = _ts * 0.095
-				var dia := PackedVector2Array([
-					pcenter + Vector2(0.0, -dr), pcenter + Vector2(dr, 0.0),
-					pcenter + Vector2(0.0, dr), pcenter + Vector2(-dr, 0.0),
-				])
-				draw_colored_polygon(dia, Color(0.80, 0.95, 1.0, 0.95))
-
-	# 网格线：严格直角，在地板上画细的网格分隔线（只画在非墙格子的边界上）
-	var grid_col := Color(C_FLOOR_EDGE)
-	var grid_lw := maxf(1.0, _ts * 0.02)
-	for r in gh:
-		for c in gw:
-			var cell := Vector2i(c, r)
-			if _sok.is_wall(cell):
-				continue
-			var x0: float = _origin.x + c * _ts
-			var y0: float = _origin.y + r * _ts
-			# 右边界（若右边也是地板/非墙才画内部分隔；外墙由面板边界自然隔开，这里仍统一画细线更整齐）
-			var right := Vector2i(c + 1, r)
-			if c + 1 < gw and not _sok.is_wall(right):
-				draw_line(Vector2(x0 + _ts, y0), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
-			var below := Vector2i(c, r + 1)
-			if r + 1 < gh and not _sok.is_wall(below):
-				draw_line(Vector2(x0, y0 + _ts), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
-
-	# 墙：严格深蓝方块，用瓦片技术——挨着空地的边画浅蓝阴影
-	for r in gh:
-		for c in gw:
-			var cell := Vector2i(c, r)
-			if not _sok.is_wall(cell):
-				continue
-			var rect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
-			draw_rect(rect, C_WALL_BASE)
-			_draw_wall_tile(rect, cell)
-
-	# 单向门：贴在格子边界上（不占格子），绿色发光边 + 指向唯一可通过方向的箭头
-	for key in _sok.doors.keys():
-		var ends: Array[Vector2i] = Sokoban.edge_cells(key)
-		if ends.size() < 2:
-			continue
-		var pa: Vector2 = _origin + (Vector2(ends[0]) + Vector2(0.5, 0.5)) * _ts
-		var pb: Vector2 = _origin + (Vector2(ends[1]) + Vector2(0.5, 0.5)) * _ts
-		_draw_edge_door((pa + pb) * 0.5, _sok.doors[key])
-
-	# 时间回溯：用历史节点的盘面做预览（不改动真实盘面）；玩家操控的角色始终留在原地，不跟着回溯
+	# 这一刻画面上箱子 / 玩家在哪儿：回溯预览用历史节点；回放中途用时间线插值；其余就是当前盘面。
+	# 机关（按钮 / 门 / 电线）的亮灭由这两个量现算，所以回溯预览、回放中途也会跟着一起变。
 	var pre: bool = _preview_active()
 	var anim_vis: bool = (not pre) and _anim_active and not _turn.is_empty()
 	var view_boxes: Array = _sok.boxes
@@ -2364,6 +2399,107 @@ func _draw_board() -> void:
 		player_k = float(vis["player_k"])
 		_draw_ghost_override = vis["ghosts"]
 		_draw_ghost_waiting = vis["waiting"]
+	# 机关的画面状态：箱子 / 玩家 / 旧我都取最近的格子（滑行到一半就算踩上 / 离开）
+	var vis_boxes_cells: Array = []
+	for vb in view_boxes:
+		vis_boxes_cells.append(Vector2i(Vector2(vb).round()))
+	var vis_ghost_cells: Array = []
+	if pre:
+		vis_ghost_cells = _ghost_cells_at(int(_preview_node().get("log_idx", 0)))
+	elif anim_vis:
+		for num in _draw_ghost_override.keys():
+			vis_ghost_cells.append(Vector2i((_draw_ghost_override[num] as Vector2).round()))
+	else:
+		vis_ghost_cells = _ghost_cells_now()
+	var vis_mech: Dictionary = _sok.eval_mechanisms(vis_boxes_cells, Vector2i(player_cell.round()), vis_ghost_cells)
+
+	# 绘制层级（从低到高）：地板 → 网格线 → 电线 → 各种终点 → 按钮 → 墙 → 门 → 单向门 → 箱子 / 玩家 / 旧我 / 编号。
+	# 电线只比地板高一点：所有终点、按钮、墙、门都盖在电线上面。
+	# 地板（严格直角网格：每个格子是纯色方块）
+	for r in gh:
+		for c in gw:
+			var cell := Vector2i(c, r)
+			if _sok.is_wall(cell):
+				continue
+			var rect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
+			var floor_col: Color = C_FLOOR_A if ((c + r) % 2 == 0) else C_FLOOR_B
+			draw_rect(rect, floor_col)
+
+	# 网格线：严格直角，在地板上画细的网格分隔线（只画在非墙格子的边界上）
+	var grid_col := Color(C_FLOOR_EDGE)
+	var grid_lw := maxf(1.0, _ts * 0.02)
+	for r in gh:
+		for c in gw:
+			var cell := Vector2i(c, r)
+			if _sok.is_wall(cell):
+				continue
+			var x0: float = _origin.x + c * _ts
+			var y0: float = _origin.y + r * _ts
+			# 右边界（若右边也是地板/非墙才画内部分隔；外墙由面板边界自然隔开，这里仍统一画细线更整齐）
+			var right := Vector2i(c + 1, r)
+			if c + 1 < gw and not _sok.is_wall(right):
+				draw_line(Vector2(x0 + _ts, y0), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
+			var below := Vector2i(c, r + 1)
+			if r + 1 < gh and not _sok.is_wall(below):
+				draw_line(Vector2(x0, y0 + _ts), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
+
+	# 电线：没通电灰色、通电金色；通电的门再画出从按钮沿电线匀速流向门的光点。
+	# 电线是除地板外最低的图层（在终点、按钮、墙、门之下）。
+	if not _sok.wires.is_empty():
+		_draw_wires(vis_mech)
+
+	# 各种终点（箱子终点 / 玩家终点）：位于电线之上，不会被电线盖住
+	for gcell: Vector2i in _sok.goals.keys():
+		var grect := Rect2(_origin + Vector2(gcell) * _ts, Vector2(_ts, _ts))
+		var center := grect.get_center()
+		var pulse: float = 0.5 + 0.5 * sin(_time * 2.6 + float(gcell.x + gcell.y) * 0.6)
+		draw_circle(center, _ts * 0.26, Color(0.96, 0.73, 0.26, 0.09 + 0.07 * pulse))
+		draw_arc(center, _ts * 0.17, 0.0, TAU, 36, Color(0.96, 0.73, 0.26, 0.72 + 0.28 * pulse), _ts * 0.065, true)
+		draw_circle(center, _ts * 0.062, Color(1.0, 0.83, 0.45, 0.95))
+	# 玩家终点：青色双环 + 菱形，和箱子终点的金色圆环区分开；必须玩家操控的角色亲自站上去
+	for pcell: Vector2i in _sok.player_goals.keys():
+		var prect := Rect2(_origin + Vector2(pcell) * _ts, Vector2(_ts, _ts))
+		var pcenter := prect.get_center()
+		var ppulse: float = 0.5 + 0.5 * sin(_time * 2.6 + float(pcell.x + pcell.y) * 0.6)
+		draw_circle(pcenter, _ts * 0.31, Color(0.36, 0.80, 1.0, 0.10 + 0.08 * ppulse))
+		draw_arc(pcenter, _ts * 0.22, 0.0, TAU, 36, Color(0.55, 0.86, 1.0, 0.78 + 0.22 * ppulse), _ts * 0.07, true)
+		var pgdr: float = _ts * 0.095
+		var pgdia := PackedVector2Array([
+			pcenter + Vector2(0.0, -pgdr), pcenter + Vector2(pgdr, 0.0),
+			pcenter + Vector2(0.0, pgdr), pcenter + Vector2(-pgdr, 0.0),
+		])
+		draw_colored_polygon(pgdia, Color(0.80, 0.95, 1.0, 0.95))
+
+	# 按钮：空地格上的浅绿色踏板；被人或箱子踩住时下沉变亮（在电线与终点之上）
+	if not _sok.buttons.is_empty():
+		var pressed_btns: Dictionary = vis_mech["buttons"]
+		for bc: Vector2i in _sok.buttons.keys():
+			_draw_button_tile(bc, bool(pressed_btns.get(bc, false)))
+
+	# 墙：严格深蓝方块，用瓦片技术——挨着空地的边画浅蓝阴影
+	for r in gh:
+		for c in gw:
+			var cell := Vector2i(c, r)
+			if not _sok.is_wall(cell):
+				continue
+			var rect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
+			draw_rect(rect, C_WALL_BASE)
+			_draw_wall_tile(rect, cell)
+
+	# 门（占一格）：开着 / 关着是同一张图，开着浅绿平铺，关着颜色深一档并带 2.5D 凸边（立起来挡住路）
+	if not _sok.gates.is_empty():
+		var open_gates: Dictionary = vis_mech["gates"]
+		for gc: Vector2i in _sok.gates.keys():
+			_draw_gate_tile(gc, bool(open_gates.get(gc, false)))
+
+	# 单向门：贴在格子边界上（不占格子），绿色发光边 + 指向唯一可通过方向的箭头
+	for key in _sok.doors.keys():
+		var ends: Array[Vector2i] = Sokoban.edge_cells(key)
+		if ends.size() < 2:
+			continue
+		var pa: Vector2 = _origin + (Vector2(ends[0]) + Vector2(0.5, 0.5)) * _ts
+		var pb: Vector2 = _origin + (Vector2(ends[1]) + Vector2(0.5, 0.5)) * _ts
+		_draw_edge_door((pa + pb) * 0.5, _sok.doors[key])
 
 	# 箱子
 	for b in view_boxes:
@@ -2374,21 +2510,27 @@ func _draw_board() -> void:
 	if (not pre) and not _blasts.is_empty():
 		_draw_blasts()
 
-	# 循环旧我（衔尾蛇）：灰色、带编号 + 环状旧路。
-	# 回溯预览时也要画出“已经诞生的自己”——只要光标那一步的 depth 到了某条轨迹的 born_depth，
-	# 就说明那个“过去的自己”在当时已经存在，按它当时站的位置半透明地画出来。
+	# 旧我（副本）：灰色带编号，只画本体（它们重走的是我实际走过的路 _log）。
+	# 回溯预览时也要画出“已经出生的自己”——世界回到光标那一步对应的 _log 下标 pre_log_idx，
+	# 只要一个旧我出生在那个时刻之前（at >= start + lag），它当时就已经在场，站在 _log[at - lag]，半透明地画出来。
 	if pre:
-		var pre_moves: int = int(_preview_node()["moves"])
+		var pn: Dictionary = _preview_node()
+		var pre_log_idx: int = int(pn.get("log_idx", int(pn["moves"])))
 		for g in _remnants:
-			var bm: int = int(g.get("born_moves", 0))
-			# 旧我诞生于 born_moves 那一刻就站在 cells[0]；紧接着的 jump 回溯节点不增加 moves、它不走步仍站 cells[0]，
-			# 之后玩家每真正走一步 moves +1 且旧我跟一步。所以旧我在 moves M 时刻已经走了 max(0, M - born_moves) 步。
-			# 用 moves 差而非 depth 差，避免把中间夹杂的多个 jump 误算成旧我步数（否则越早诞生的旧我落后越多）。
-			if pre_moves >= bm:
-				_draw_preview_remnant(g, pre_moves - bm)
+			var pidx: int = _remnant_idx_at(g, pre_log_idx)
+			if pidx >= 0:
+				_draw_preview_remnant(g["num"], _log[pidx])
 	else:
 		for g in _remnants:
-			_draw_board_remnant(g)
+			if anim_vis:
+				# 回放中只画已经出现在时间线上的（回合开始时已在场 + 本回合刚到回溯点分出的新副本）
+				if not _draw_ghost_override.has(int(g["num"])):
+					continue
+			_draw_board_remnant(g, not anim_vis)
+
+	# 旧我分叉特效：旧我走到回溯点、复刻回溯生出新副本时，落点处的扩散光环（只属于现在）
+	if (not pre) and not _fork_fx.is_empty():
+		_draw_fork_fx()
 
 	# 时间回溯预览：在光标那一步的位置画一个半透明的“那时的自己”（回溯完成时它就从这里出发成环）
 	if pre and pre_player != _sok.player:
@@ -2415,25 +2557,19 @@ func _draw_board() -> void:
 	# 编号最后统一画在最上层：即使旧我与当前的自己同格也看得见编号
 	if not pre:
 		for g in _remnants:
+			if anim_vis and not _draw_ghost_override.has(int(g["num"])):
+				continue
 			_draw_board_remnant_badge(g)
 
 
-## 回溯预览时，一个“已经诞生的过去的自己”在光标那一步站的位置：半透明灰色 + 编号，提示它当时也在场。
-## steps = 光标那一步时这个旧我已经走了多少步；它在 cells 里循环，位置 = cells[steps % len]（len = 旧路线步数）。
-func _draw_preview_remnant(g: Dictionary, steps: int) -> void:
-	var cells: Array = g["cells"]
-	if cells.is_empty():
-		return
-	var len: int = int(g["len"])
-	if len <= 0:
-		return
-	var at: Vector2i = cells[clampi(posmod(steps, len), 0, cells.size() - 1)]
+## 回溯预览时，一个“已经出生的旧我”在当时站的位置：半透明灰色 + 编号，提示它当时也在场。
+func _draw_preview_remnant(num: int, at: Vector2i) -> void:
 	var c: Vector2 = _grid_to_px(Vector2(at))
 	var ts: float = _ts
 	draw_circle(c, ts * 0.46, Color(0.37, 0.83, 1.0, 0.08))
 	draw_arc(c, ts * 0.40, 0.0, TAU, 30, Color(0.55, 0.88, 1.0, 0.55), maxf(1.5, ts * 0.042), true)
 	_draw_gray_self(c, ts, 0.55)
-	_draw_num_badge(c, ts, int(g["num"]), 0.6)
+	_draw_num_badge(c, ts, num, 0.6)
 
 
 ## 回溯预览时，过去那一刻的“自己”：半透明灰色 + 虚线圈，只作位置提示，不是真的旧我。
@@ -2486,6 +2622,120 @@ func _draw_edge_door(mid: Vector2, dir: Vector2i, alpha: float = 1.0) -> void:
 	draw_polyline(PackedVector2Array([head[0], head[1], head[2], head[0]]), edge, lw, true)
 
 
+## 格点坐标（半格单位：格子中心 = (2x+1, 2y+1)）→ 像素坐标。
+func _lat_to_px(p: Vector2i) -> Vector2:
+	return _origin + Vector2(p) * (_ts * 0.5)
+
+
+## 按钮踏板（画在空地格上）：浅绿色方框底座 + 内芯；被玩家或箱子踩住时内芯缩小变亮。
+func _draw_button_tile(cell: Vector2i, down: bool) -> void:
+	var s: float = _ts
+	var c: Vector2 = _grid_to_px(Vector2(cell))
+	var pulse: float = 0.5 + 0.5 * sin(_time * 3.4)
+	# 外框（踏板底座）
+	var outer_sz: float = s * (0.64 if down else 0.60)
+	var outer := Rect2(c - Vector2(outer_sz, outer_sz) * 0.5, Vector2(outer_sz, outer_sz))
+	if down:
+		draw_circle(c, s * 0.40, Color(C_MECH_GREEN.r, C_MECH_GREEN.g, C_MECH_GREEN.b, 0.10 + 0.10 * pulse))
+	draw_rect(outer, Color(0.42, 0.80, 0.58, 0.50) if down else Color(0.34, 0.62, 0.47, 0.40))
+	draw_rect(outer, Color(C_MECH_GREEN.r, C_MECH_GREEN.g, C_MECH_GREEN.b, 0.72 + (0.28 * pulse if down else 0.0)), false, maxf(1.5, s * 0.045))
+	# 内芯：松开时大而暗，踩下时缩小、亮起浅绿
+	var inner_sz: float = s * (0.26 if down else 0.36)
+	var inner := Rect2(c - Vector2(inner_sz, inner_sz) * 0.5, Vector2(inner_sz, inner_sz))
+	draw_rect(inner, Color(C_MECH_GREEN.r, C_MECH_GREEN.g, C_MECH_GREEN.b, 0.96) if down else Color(0.55, 0.80, 0.66, 0.42))
+
+
+## 门（占一格）：开着与关着是同一张图（方块 + 内框 + 中间菱形），只有颜色深浅不同。
+## 开着 = 浅绿平铺在地面上（可通行）；关着 = 绿色深一档（不可通行）。
+func _draw_gate_tile(cell: Vector2i, open_gate: bool) -> void:
+	var s: float = _ts
+	var rect := Rect2(_origin + Vector2(cell) * s, Vector2(s, s))
+	var base: Color = C_GATE_OPEN if open_gate else C_GATE_CLOSED
+	var light: Color = C_GATE_OPEN_EDGE if open_gate else C_GATE_CLOSED_EDGE
+	draw_rect(rect, Color(base.r, base.g, base.b, 0.86 if open_gate else 1.0))
+	var c: Vector2 = rect.get_center()
+	draw_rect(rect.grow(-s * 0.13), Color(light.r, light.g, light.b, 0.40 if open_gate else 0.50), false, maxf(1.2, s * 0.028))
+	if open_gate:
+		_draw_diamond(c, s * 0.20, Color(0.0, 0.0, 0.0, 0.0), Color(0.10, 0.40, 0.27, 0.58), maxf(1.3, s * 0.04))
+	else:
+		_draw_diamond(c, s * 0.20, Color(0.14, 0.34, 0.26, 0.92), Color(0.86, 0.98, 0.92, 0.95), maxf(1.5, s * 0.05))
+
+
+func _draw_diamond(c: Vector2, r: float, fill: Color, outline: Color, lw: float) -> void:
+	var pts := PackedVector2Array([
+		c + Vector2(0.0, -r), c + Vector2(r, 0.0), c + Vector2(0.0, r), c + Vector2(-r, 0.0),
+	])
+	if fill.a > 0.0:
+		draw_colored_polygon(pts, fill)
+	if outline.a > 0.0 and lw > 0.0:
+		draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), outline, lw, true)
+
+
+## 电线：每根单位线段一条；没通电灰色、通电金色（带深色描边，关节处补圆点让拐角连续）。
+## 通电的门再画出沿电线从按钮匀速流向门的金色点点。
+func _draw_wires(vis_mech: Dictionary) -> void:
+	var s: float = _ts
+	var on_set: Dictionary = vis_mech["wires"]
+	var lw_out: float = maxf(2.0, s * 0.15)
+	var lw_in: float = maxf(1.4, s * 0.085)
+	var r_joint: float = lw_in * 0.5
+	for w in _sok.wires:
+		var a: Vector2 = _lat_to_px(Vector2i(w.x, w.y))
+		var b: Vector2 = _lat_to_px(Vector2i(w.z, w.w))
+		var lit: bool = on_set.has(w)
+		var col: Color = C_WIRE_ON if lit else C_WIRE_OFF
+		var dark: Color = C_WIRE_ON_DARK if lit else C_WIRE_OFF_DARK
+		draw_line(a, b, dark, lw_out, true)
+		draw_line(a, b, col, lw_in, true)
+		draw_circle(a, r_joint, col)
+		draw_circle(b, r_joint, col)
+	var open_gates: Dictionary = vis_mech["gates"]
+	for gc: Vector2i in _sok.gates.keys():
+		if not bool(open_gates.get(gc, false)):
+			continue
+		var path: Array[Vector2i] = _sok.supply_path(gc, vis_mech["buttons"])
+		if path.size() >= 2:
+			_draw_wire_particles(path, gc)
+
+
+## 电流点点：从路径末端（被踩下的按钮，触发器）沿电线匀速走向路径起点（被它打开的门）。
+## path 是格点坐标（门中心 → … → 按钮中心），点点数量按路径长度决定，用 _time 推进相位。
+func _draw_wire_particles(path: Array[Vector2i], gate_cell: Vector2i) -> void:
+	var pts: Array[Vector2] = []
+	for p in path:
+		pts.append(_lat_to_px(p))
+	var total: float = 0.0
+	var cum: Array[float] = [0.0]
+	for i in range(1, pts.size()):
+		total += pts[i - 1].distance_to(pts[i])
+		cum.append(total)
+	if total <= 0.001:
+		return
+	var s: float = _ts
+	var spacing: float = s * 0.50
+	var count: int = maxi(1, int(round(total / spacing)))
+	var speed: float = s * 2.4
+	var phase: float = float(absi(gate_cell.x * 5 + gate_cell.y * 11)) * 0.37
+	for k in count:
+		var d: float = fposmod(float(k) * spacing + _time * speed + phase, total)
+		var pos: Vector2 = _point_on_polyline(pts, cum, total - d)
+		var tw: float = 0.80 + 0.20 * sin(_time * 9.0 + float(k) * 1.7)
+		draw_circle(pos, s * 0.13, Color(1.0, 0.84, 0.36, 0.26 * tw))
+		draw_circle(pos, s * 0.07, Color(C_WIRE_SPARK.r, C_WIRE_SPARK.g, C_WIRE_SPARK.b, 0.97 * tw))
+
+
+func _point_on_polyline(pts: Array[Vector2], cum: Array[float], d: float) -> Vector2:
+	var total: float = cum[cum.size() - 1]
+	d = clampf(d, 0.0, total)
+	for i in range(1, pts.size()):
+		if d <= cum[i]:
+			var seg: float = cum[i] - cum[i - 1]
+			if seg <= 0.0001:
+				return pts[i]
+			return pts[i - 1].lerp(pts[i], (d - cum[i - 1]) / seg)
+	return pts[pts.size() - 1]
+
+
 func _draw_box(center: Vector2, on_goal: bool, size: float = -1.0, fade: float = 1.0, desat: float = 0.0) -> void:
 	var s: float = _ts if size < 0.0 else size
 	# 严格正方形箱子：与格子同大的纯色方块，加一条深色描边
@@ -2522,51 +2772,73 @@ func _draw_player(c: Vector2, size: float = -1.0) -> void:
 		draw_rect(Rect2(ep + off - Vector2(pr, pr), Vector2(pr * 2.0, pr * 2.0)), C_PLAYER_EYE)
 
 
-## 棋盘上的循环旧我：环状旧路（实线 = 一步步走的，虚线 = 旧路线尽头瞬间跳回起点）+ 灰色旧我；时间模式下高亮并画出下一步箭头。
-func _draw_board_remnant(g: Dictionary) -> void:
-	var cells: Array = g["cells"]
-	if cells.size() < 2:
-		return
+## 棋盘上的旧我：灰色本体 + 时间模式下的高亮圈与下一步箭头；静止时在身上画“下一步”标记。
+## show_next = 是否在身上画“下一步”标记（回放滑行中不画，静止 / 时间模式才画）。
+func _draw_board_remnant(g: Dictionary, show_next: bool = true) -> void:
 	var ts: float = _ts
 	var in_time: bool = _view == VIEW_TIME
-	var pts := PackedVector2Array()
-	for k in cells.size():
-		pts.append(_grid_to_px(Vector2(cells[k])))
-	# 旧路线本体：每一步走出来的站位，用实线连起来
-	draw_polyline(pts, Color(0.47, 0.83, 1.0, 0.40 if in_time else 0.22), maxf(1.5, ts * 0.05), true)
-	# 衔尾蛇回头：从旧路线尽头瞬间回到环起点，用暖色虚线区分于一步步走的实线，并带箭头指明跳转方向
-	var jump_from: Vector2 = pts[pts.size() - 1]
-	var jump_to: Vector2 = pts[0]
-	var jump_vec: Vector2 = jump_to - jump_from
-	var jump_len: float = jump_vec.length()
-	var start_px: Vector2 = jump_to
-	if jump_len > 0.5:
-		var jdir: Vector2 = jump_vec / jump_len
-		var jump_col := Color(1.0, 0.80, 0.42, 0.80 if in_time else 0.52)
-		_draw_dashed_segment(jump_from, jump_to - jdir * ts * 0.20, jump_col, maxf(1.5, ts * 0.055), ts * 0.15, ts * 0.11)
-		# 落点处的箭头（指向环起点）
-		var head_size: float = ts * 0.15
-		var head_tip: Vector2 = jump_to - jdir * ts * 0.14
-		_draw_chevron(head_tip - jdir * head_size, jdir, head_size, jump_col)
-		# 跳转较长时，虚线中段再加一个同向箭头，一眼看出这是“瞬间跳回”
-		if jump_len > ts * 2.0:
-			_draw_chevron(jump_from.lerp(jump_to, 0.46), jdir, ts * 0.13, jump_col)
-	# 起点（分叉点）画一个小菱形，提示这是衔尾蛇咬住的位置
-	var dr: float = ts * 0.10
-	draw_colored_polygon(PackedVector2Array([
-		start_px + Vector2(0.0, -dr), start_px + Vector2(dr, 0.0),
-		start_px + Vector2(0.0, dr), start_px + Vector2(-dr, 0.0),
-	]), Color(0.55, 0.88, 1.0, 0.85 if in_time else 0.55))
 	var c: Vector2 = _remnant_draw_center(g)
 	if in_time:
 		draw_circle(c, ts * 0.48, Color(0.37, 0.83, 1.0, 0.10))
 		draw_arc(c, ts * 0.42, 0.0, TAU, 36, Color(0.55, 0.88, 1.0, 0.66), maxf(1.5, ts * 0.045), true)
 		_draw_remnant_step_arrow(g, c)
 	elif _draw_ghost_waiting.has(int(g["num"])):
-		# 玩家走完后、副本起身前的停顿里：还没出发的副本闪一圈暖色光环（蓄势），提示“马上轮到它”
+		# 玩家走完后、旧我起身前的停顿里：还没迈步的旧我闪一圈暖色光环（蓄势），提示“马上轮到它”
 		var beat: float = 0.5 + 0.5 * sin(_time * 20.0 + float(g["num"]) * 1.3)
 		draw_arc(c, ts * (0.40 + 0.05 * beat), 0.0, TAU, 30, Color(1.0, 0.82, 0.45, 0.30 + 0.45 * beat), maxf(1.5, ts * 0.05), true)
 	_draw_gray_self(c, ts, 1.0)
+	if show_next:
+		_draw_remnant_next_mark(g, c, ts)
+
+
+## 旧我身上的“下一步”标记：
+## - 白色箭头：从身体中心指向它下一步要走向的方向（下一步 = _log 里紧接在它当前落点后面的那一格；不相邻的跳动取主轴方向）；
+## - 白色圆环：只在下一步的落点正好是一次回溯点时画——它走到那里就会复刻那次回溯，从原点分出一个新副本。圆环和箭头同时存在。
+func _draw_remnant_next_mark(g: Dictionary, c: Vector2, s: float) -> void:
+	var idx: int = _remnant_log_idx(g)
+	if idx < 0 or idx + 1 >= _log.size():
+		return
+	var from_cell: Vector2i = _log[idx]
+	var to_cell: Vector2i = _log[idx + 1]
+	var dv: Vector2i = to_cell - from_cell
+	var under := Color(0.06, 0.09, 0.15, 0.55)
+	var forks_next: bool = false
+	for ev in _rewind_events:
+		if int(ev["t"]) == idx + 1:
+			forks_next = true
+			break
+	if forks_next:
+		var r: float = s * 0.19
+		draw_arc(c, r, 0.0, TAU, 28, under, maxf(2.5, s * 0.115), true)
+		draw_arc(c, r, 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.96), maxf(1.5, s * 0.07), true)
+	var d := Vector2.ZERO
+	if absi(dv.x) + absi(dv.y) == 1:
+		d = Vector2(dv)
+	elif dv != Vector2i.ZERO:
+		if absi(dv.x) >= absi(dv.y):
+			d = Vector2(signi(dv.x), 0)
+		else:
+			d = Vector2(0, signi(dv.y))
+	if d == Vector2.ZERO:
+		return
+	var perp := Vector2(-d.y, d.x)
+	var tip: Vector2 = c + d * s * 0.46
+	var tail: Vector2 = c + d * s * 0.06
+	var head_len: float = s * 0.17
+	var head_half: float = s * 0.12
+	# 深色垫底 + 白色主体，保证白箭头在灰色身体上足够清晰
+	draw_line(tail, tip - d * head_len * 0.5, under, maxf(2.5, s * 0.115), true)
+	draw_colored_polygon(PackedVector2Array([
+		tip + d * s * 0.03,
+		tip - d * head_len + perp * head_half * 1.35,
+		tip - d * head_len - perp * head_half * 1.35,
+	]), under)
+	draw_line(tail, tip - d * head_len * 0.5, Color(1.0, 1.0, 1.0, 0.97), maxf(1.5, s * 0.07), true)
+	draw_colored_polygon(PackedVector2Array([
+		tip,
+		tip - d * head_len + perp * head_half,
+		tip - d * head_len - perp * head_half,
+	]), Color(1.0, 1.0, 1.0, 0.97))
 
 
 ## 从 a 到 b 的虚线，用来表示瞬时跳转（不是一步步走出来的路）。
@@ -2590,7 +2862,7 @@ func _draw_chevron(center: Vector2, dirv: Vector2, size: float, col: Color) -> v
 	draw_colored_polygon(PackedVector2Array([tip, back + perp * size * 0.85, back - perp * size * 0.85]), col)
 
 
-## 循环旧我在棋盘上的绘制中心（带轻微上下浮动）。回放期间会按时间线画在两格之间的滑行位置。
+## 旧我在棋盘上的绘制中心（带轻微上下浮动）。回放期间会按时间线画在两格之间的滑行位置。
 func _remnant_draw_center(g: Dictionary) -> Vector2:
 	var c: Vector2
 	var num: int = int(g["num"])
@@ -2602,35 +2874,31 @@ func _remnant_draw_center(g: Dictionary) -> Vector2:
 	return c
 
 
-## 循环旧我左上角的编号，画在玩家之上。
+## 旧我左上角的编号，画在玩家之上。
 func _draw_board_remnant_badge(g: Dictionary) -> void:
-	if (g["cells"] as Array).is_empty():
-		return
 	_draw_num_badge(_remnant_draw_center(g), _ts, int(g["num"]), 1.0)
 
 
-## 时间模式下，从循环旧我指向“下一步”（你走一步它就跟到哪）的箭头。
-## 下一步如果是走到旧路线尽头后瞬间跳回环起点，箭头直接指向起点并用跳转的暖色。
+## 时间模式下，从旧我指向它下一步落点的箭头（它总是落后 lag 步：你走一步，它就沿 _log 跟到下一格）。
+## 相邻一步用青色箭头；若这一步是不相邻的跳动（当年被旧我推走），用暖色虚线连到落点。
 func _draw_remnant_step_arrow(g: Dictionary, ghost_px: Vector2) -> void:
-	var cells: Array = g["cells"]
-	var n: int = int(g["len"])
-	var idx: int = clampi(int(g["idx"]), 0, maxi(0, n - 1))
-	if n <= 0 or cells.size() < 2:
+	var idx: int = _remnant_log_idx(g)
+	if idx < 0 or idx + 1 >= _log.size():
 		return
-	var from_cell: Vector2i = cells[idx]
-	var to_cell: Vector2i
-	var col := Color(0.60, 0.92, 1.0, 0.90)
-	if idx + 1 >= n:
-		to_cell = cells[0]
-		col = Color(1.0, 0.80, 0.42, 0.95)
-	else:
-		to_cell = cells[idx + 1]
+	var from_cell: Vector2i = _log[idx]
+	var to_cell: Vector2i = _log[idx + 1]
 	var from_px: Vector2 = _grid_to_px(Vector2(from_cell))
 	var to_px: Vector2 = _grid_to_px(Vector2(to_cell))
 	var delta: Vector2 = to_px - from_px
 	if delta.length() < 0.5:
 		return
-	_draw_chevron(ghost_px.lerp(to_px, 0.62), delta.normalized(), _ts * 0.13, col)
+	var dirv: Vector2 = delta.normalized()
+	if absi(to_cell.x - from_cell.x) + absi(to_cell.y - from_cell.y) == 1:
+		_draw_chevron(ghost_px.lerp(to_px, 0.62), dirv, _ts * 0.13, Color(0.60, 0.92, 1.0, 0.90))
+	else:
+		var col := Color(1.0, 0.80, 0.42, 0.90)
+		_draw_dashed_segment(ghost_px, to_px - dirv * _ts * 0.22, col, maxf(1.5, _ts * 0.05), _ts * 0.14, _ts * 0.10)
+		_draw_chevron(to_px - dirv * _ts * 0.26, dirv, _ts * 0.14, col)
 
 
 ## 灰色旧我。
@@ -2655,6 +2923,28 @@ func _draw_num_badge(c: Vector2, s: float, num: int, fade: float = 1.0) -> void:
 	var fsz: int = int(clampf(s * 0.26, 9.0, 15.0))
 	var tw: Vector2 = _bold_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
 	draw_string(_bold_font, bp + Vector2(-tw.x * 0.5, fsz * 0.36), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.10, 0.14, 0.22, 1.0 * fade))
+
+
+## 旧我分叉特效：旧我走到回溯点时复刻那次回溯，从原点生出一个新副本。
+## 落点（新副本原点）处冒出一圈扩散的青色光环 + 暖色内环 + 四周迸出的光屑。
+func _draw_fork_fx() -> void:
+	for e in _fork_fx:
+		var raw: float = float(e["t"])
+		if raw < 0.0:
+			continue  # 回放还没走到分叉那一刻
+		var k: float = clampf(raw / GHOST_FORK_FX_TIME, 0.0, 1.0)
+		var ek: float = _ease(k)
+		var a: float = 1.0 - k
+		var c: Vector2 = _grid_to_px(Vector2(e["cell"]))
+		draw_circle(c, _ts * (0.18 + 0.34 * ek), Color(0.45, 0.82, 1.0, 0.26 * a))
+		draw_arc(c, _ts * (0.22 + 0.46 * ek), 0.0, TAU, 32, Color(0.74, 0.93, 1.0, 0.90 * a), maxf(1.5, _ts * 0.055), true)
+		draw_arc(c, _ts * (0.08 + 0.34 * ek), 0.0, TAU, 32, Color(1.0, 0.82, 0.45, 0.80 * a), maxf(1.5, _ts * 0.045), true)
+		for j in 8:
+			var ang: float = TAU * float(j) / 8.0 + 0.35
+			var dirv := Vector2(cos(ang), sin(ang))
+			var p0: Vector2 = c + dirv * _ts * (0.30 + 0.46 * ek)
+			var p1: Vector2 = c + dirv * _ts * (0.40 + 0.78 * ek)
+			draw_line(p0, p1, Color(0.82, 0.95, 1.0, 0.80 * a), maxf(1.4, _ts * 0.05), true)
 
 
 ## 箱子撞墙爆炸：扩散的橙红光圈 + 碎屑。

@@ -38,7 +38,7 @@ const DOOR_DOWN := Vector2i(0, 1)
 const DOOR_LEFT := Vector2i(-1, 0)
 const DOOR_DIRS: Array[Vector2i] = [DOOR_UP, DOOR_RIGHT, DOOR_DOWN, DOOR_LEFT]
 
-const TOOLS: Array[String] = ["floor", "wall", "box", "box_goal", "player", "player_goal", "door"]
+const TOOLS: Array[String] = ["floor", "wall", "box", "box_goal", "player", "player_goal", "door", "button", "gate", "wire"]
 const TOOL_LABELS := {
 	"floor": "地板 / 擦除",
 	"wall": "墙",
@@ -47,6 +47,9 @@ const TOOL_LABELS := {
 	"player": "玩家起点",
 	"player_goal": "玩家终点",
 	"door": "单向门",
+	"button": "按钮",
+	"gate": "门",
+	"wire": "电线",
 }
 const TOOL_SHORT := {
 	"floor": "地板",
@@ -56,15 +59,21 @@ const TOOL_SHORT := {
 	"player": "玩家",
 	"player_goal": "玩家终点",
 	"door": "单向门",
+	"button": "按钮",
+	"gate": "门",
+	"wire": "电线",
 }
 const TOOL_TIPS := {
-	"floor": "把格子清成空地（清除箱子、玩家与终点标记；单向门要用单向门工具右键擦除）",
-	"wall": "画一堵墙（外圈外墙固定，不能修改）",
-	"box": "放一个箱子（只能有 1 个玩家起点，箱子可以有多个）",
-	"box_goal": "标记箱子终点（可叠在箱子或玩家上，得到 * / +）",
-	"player": "放玩家起点（只能有 1 个，会自动从旧位置移走）",
-	"player_goal": "放玩家终点（只能有 1 个；不能和玩家或箱子同格）",
+	"floor": "把格子清成空地（清除箱子、玩家、终点标记、按钮与门；电线要用电线工具右键擦除）",
+	"wall": "画一堵墙：只能画在空的地板格上（外圈外墙固定，不能修改）",
+	"box": "放一个箱子：可叠在地板 / 箱子终点 / 玩家终点 / 按钮上（得到 * / b 或压住按钮）；不能放在墙、门格或已有玩家 / 箱子的格子上",
+	"box_goal": "标记箱子终点（地毯类）：可叠在箱子或玩家上（得到 * / +），也可和按钮、玩家终点换着放；不能放在墙、门格上",
+	"player": "放玩家起点（只能有 1 个）：可叠在地板 / 终点 / 按钮上（得到 + / e 或踩住按钮）；不能放在墙、门格或已有箱子的格子上",
+	"player_goal": "放玩家终点（只能有 1 个，地毯类）：可垫在玩家或箱子下面（得到 e / b），也可和箱子终点换着放；不能放在墙、门格上",
 	"door": "单向门：贴在格子边界上、不占格子。鼠标在格子里靠哪条边（对角线分出的四个三角形）就放到哪条边上，箭头默认朝外；按 R 反向；只有顺着箭头方向能跨过这条边",
+	"button": "按钮（地毯类）：放在地板 / 终点上，上面可以再放人或箱子。游戏里人站上去或箱子压上去就触发：经电线与它连通的门会打开。不能放在墙、门格上；右键擦掉这格的按钮",
+	"gate": "门（阻挡实体）：占一整格，只能放在空的地板格上——上面不能再放东西，也不能压在箱子 / 玩家 / 终点 / 按钮上。关着时和墙一样（中间有菱形）；经电线连通的按钮被踩下时打开，变成可通行的浅绿空地格。右键擦掉这格的门",
+	"wire": "电线：在棋盘上按住左键从最近的格点（格子中心 / 边中点 / 角点）拖到另一个格点，只走水平 / 竖直 / 45°，自动吸附。端点落在按钮 / 门的格子中心就自动连通（接通后变金色）；右键点 / 拖擦除",
 }
 
 # ---- 配色（与主场景一致） ----
@@ -90,6 +99,17 @@ const C_ACCENT := Color("#f5b942")
 const C_DOOR_GLOW := Color(0.24, 0.86, 0.55, 0.16)
 const C_DOOR_BORDER := Color(0.35, 0.92, 0.62, 0.68)
 const C_DOOR_ARROW := Color(0.36, 0.95, 0.62, 0.95)
+# 机关（按钮 / 电线 / 门）配色，与主场景一致
+const C_MECH_GREEN := Color("#9ff0bd")
+const C_GATE_OPEN := Color("#a4efbf")
+const C_GATE_OPEN_EDGE := Color("#d6fbe6")
+## 编辑器里门统一按“关着”的样子画（颜色深一档 + 2.5D 凸边；贴图与主场景开着时同一套）
+const C_GATE_CLOSED := Color("#5da57f")
+const C_GATE_CLOSED_EDGE := Color("#8ed4ae")
+const C_WIRE_OFF := Color("#8d95a6")
+const C_WIRE_OFF_DARK := Color("#343b4c")
+const C_WIRE_ON := Color("#ffd166")
+const C_WIRE_ON_DARK := Color("#7c5210")
 
 ## 旧版单向门字符（以前门占一格）→ 朝外的方向；只用于把旧草稿 / 旧存档迁移成边门。
 const LEGACY_DOOR_CHARS := {
@@ -107,9 +127,18 @@ var _cells: Array = []      # [r][c] -> KIND_*（只描述格子里的东西；�
 var _marks: Array = []      # [r][c] -> MARK_*
 ## 单向门：键 = Sokoban.edge_key 的边键（Vector3i），值 = 允许跨过这条边的方向；不占格子。
 var _doors: Dictionary = {}
+## 机关：按钮格 / 门格（键 = Vector2i，占一格、放在空地格上）；电线单位线段（键 = Vector4i 格点端点，见 Sokoban.wire_key）。
+var _buttons: Dictionary = {}
+var _gates: Dictionary = {}
+var _wires: Dictionary = {}
 var _tool: String = "wall"
 ## 单向门工具的“反向”开关：false = 箭头朝外（鼠标所在格 → 相邻格），true = 朝里（相邻格 → 鼠标所在格）。按 R 切换。
 var _door_rev: bool = false
+## 电线工具正在拖画：起点 / 当前吸附终点（格点坐标）；_wire_erasing = 右键按住擦除中。
+var _wire_drawing: bool = false
+var _wire_erasing: bool = false
+var _wire_from: Vector2i = Vector2i(-99, -99)
+var _wire_to: Vector2i = Vector2i(-99, -99)
 
 # ---- 布局与鼠标 ----
 var _time: float = 0.0
@@ -159,7 +188,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	_refresh_saved_option()
 	if EditorStateScript.open_rows.size() > 0:
-		_from_level(EditorStateScript.open_rows, EditorStateScript.open_doors)
+		_from_level(EditorStateScript.open_rows, EditorStateScript.open_doors, EditorStateScript.open_wires, EditorStateScript.open_buttons, EditorStateScript.open_gates)
 		if EditorStateScript.open_name.strip_edges() != "":
 			_name_edit.text = EditorStateScript.open_name
 		else:
@@ -182,6 +211,9 @@ func _new_board(cols: int, rows: int) -> void:
 	_cells = []
 	_marks = []
 	_doors = {}
+	_buttons = {}
+	_gates = {}
+	_wires = {}
 	for r in _rows:
 		var cr: Array = []
 		var mr: Array = []
@@ -202,15 +234,28 @@ func _enforce_border() -> void:
 				_marks[r][c] = MARK_NONE
 
 
-## 载入关卡草稿：rows 是格子行；单向门贴在格子边界上，单独通过 doors 传入（每项 [x, y, axis, dir_x, dir_y]）。
-func _from_level(rows: Array, doors: Array = []) -> void:
+## 载入关卡草稿：rows 是格子行；单向门贴在格子边界上，单独通过 doors 传入（每项 [x, y, axis, dir_x, dir_y]）；
+## 机关通过 wires（电线 [ax, ay, bx, by]，格点坐标）/ buttons（按钮格）/ gates（门格）传入，缺省为空。
+func _from_level(rows: Array, doors: Array = [], wires: Array = [], buttons: Array = [], gates: Array = []) -> void:
 	_from_rows(rows)
 	for entry in doors:
 		var info: Dictionary = SokobanScript.parse_door_entry(entry)
 		if info.is_empty():
 			continue
 		_doors[info["key"]] = info["dir"]
+	for entry in wires:
+		for u in SokobanScript.parse_wire_entry(entry):
+			_wires[u] = true
+	for entry in buttons:
+		var bc: Vector2i = SokobanScript.parse_cell_entry(entry)
+		if _in_grid(bc):
+			_buttons[bc] = true
+	for entry in gates:
+		var gc: Vector2i = SokobanScript.parse_cell_entry(entry)
+		if _in_grid(gc):
+			_gates[gc] = true
 	_prune_doors()
+	_prune_mechs()
 
 
 ## 只解析格子行。兼容旧草稿里写在格子里的门字符（^ v < >）：迁移成同一格朝箭头方向那条边上的边门，
@@ -224,6 +269,9 @@ func _from_rows(rows: Array) -> void:
 	_cells = []
 	_marks = []
 	_doors = {}
+	_buttons = {}
+	_gates = {}
+	_wires = {}
 	for r in _rows:
 		var cr: Array = []
 		var mr: Array = []
@@ -254,6 +302,12 @@ func _from_rows(rows: Array) -> void:
 						mark = MARK_BOX_GOAL
 					"E":
 						mark = MARK_PLAYER_GOAL
+					"e":
+						kind = KIND_PLAYER
+						mark = MARK_PLAYER_GOAL
+					"b":
+						kind = KIND_BOX
+						mark = MARK_PLAYER_GOAL
 			cr.append(kind)
 			mr.append(mark)
 		_cells.append(cr)
@@ -272,7 +326,12 @@ func _to_rows() -> Array:
 			if kind == KIND_WALL:
 				line += "#"
 			elif mark == MARK_PLAYER_GOAL:
-				line += "E"
+				if kind == KIND_BOX:
+					line += "b"
+				elif kind == KIND_PLAYER:
+					line += "e"
+				else:
+					line += "E"
 			elif kind == KIND_BOX:
 				line += "*" if mark == MARK_BOX_GOAL else "$"
 			elif kind == KIND_PLAYER:
@@ -308,6 +367,50 @@ func _prune_doors() -> void:
 		var b: Vector2i = ends[1]
 		if not _in_grid(a) or not _in_grid(b) or int(_cells[a.y][a.x]) == KIND_WALL or int(_cells[b.y][b.x]) == KIND_WALL:
 			_doors.erase(key)
+
+
+## 当前全部按钮格（按行、列排序），每项 [x, y]。
+func _to_buttons() -> Array:
+	return _cell_dict_to_list(_buttons)
+
+
+## 当前全部门格（按行、列排序），每项 [x, y]。
+func _to_gates() -> Array:
+	return _cell_dict_to_list(_gates)
+
+
+func _cell_dict_to_list(d: Dictionary) -> Array:
+	var out: Array = []
+	for r in _rows:
+		for c in _cols:
+			if d.has(Vector2i(c, r)):
+				out.append([c, r])
+	return out
+
+
+## 当前全部电线（规范化的单位线段，每项 [ax, ay, bx, by]，按端点排序）。
+func _to_wires() -> Array:
+	return SokobanScript.normalize_wires(_wires.keys())
+
+
+## 删掉不合法的机关：按钮是地毯类，只要在盘面内、不在墙 / 门格上；门是阻挡实体，只能留在空地板格上
+## （墙 / 箱子 / 玩家 / 终点 / 按钮都把门挤掉，和按钮同格时保留按钮）；
+## 电线两端必须在盘面格点范围内（画墙 / 擦除 / 缩小盘面后靠它自动清理）。
+func _prune_mechs() -> void:
+	for c in _buttons.keys():
+		var bc: Vector2i = c
+		if not _in_grid(bc) or int(_cells[bc.y][bc.x]) == KIND_WALL or _gates.has(bc):
+			_buttons.erase(c)
+	for c in _gates.keys():
+		var gc: Vector2i = c
+		if not _in_grid(gc) or int(_cells[gc.y][gc.x]) != KIND_EMPTY or int(_marks[gc.y][gc.x]) != MARK_NONE or _buttons.has(gc):
+			_gates.erase(c)
+	var max_lx: int = _cols * 2
+	var max_ly: int = _rows * 2
+	for u in _wires.keys():
+		var k: Vector4i = u
+		if k.x < 0 or k.y < 0 or k.z < 0 or k.w < 0 or k.x > max_lx or k.z > max_lx or k.y > max_ly or k.w > max_ly:
+			_wires.erase(u)
 
 
 func _in_grid(cell: Vector2i) -> bool:
@@ -381,7 +484,206 @@ func _apply_door(cell: Vector2i, pos: Vector2, erase: bool) -> void:
 	_place_door(cell, out_dir, _door_rev)
 
 
-## 在指定格子上使用工具（erase = true 或 tool = "" / "floor" 表示擦除）。
+## 按钮 / 门工具：左键把这格设成按钮或门，右键只擦掉这格上的按钮 / 门（不动格子里的物品 / 终点标记）。
+## 层级规则见 _can_place：按钮（地毯）可放在地板 / 终点 / 物品所在格上；门（阻挡实体）只能放在空地板格上。
+func _apply_mech_cell(cell: Vector2i, tool: String, erase: bool) -> void:
+	if not _in_grid(cell):
+		return
+	if _is_border(cell):
+		if not erase:
+			_push_toast("外圈是固定的墙，不能编辑", Color("#ffcf80"))
+		return
+	if erase:
+		var removed: bool = _buttons.erase(cell) if tool == "button" else _gates.erase(cell)
+		if removed:
+			_after_edit()
+		return
+	if not _can_place(cell, tool):
+		_push_toast(_place_blocked_reason(cell, tool), Color("#ffcf80"))
+		return
+	if tool == "button":
+		_buttons[cell] = true
+	else:
+		_gates[cell] = true
+	_after_edit()
+
+
+## 这一格上能不能用这个工具（只判断层级规则，不改动盘面）：
+## - 地板 / 擦除：替换整格；墙：只能画在空地板格上（不能压住箱子 / 玩家 / 终点 / 按钮 / 门）；
+## - 地毯类（按钮、箱子终点、玩家终点）：不能放在墙 / 门格上；可以互相叠（终点只能是一种，放新终点会换掉旧终点）；
+## - 物品类（箱子、玩家）：放在地毯（地板 / 终点 / 按钮，可带标记）上；不能放在墙 / 门格上，也不能叠在另一种物品上；
+## - 门：阻挡实体，只能放在空的地板格上（不能压在箱子 / 玩家 / 终点 / 按钮上）；已经是门则重复放置视为允许。
+## 外圈固定墙由调用方拦截；电线是地下设施，走格点，不参与格子层级。
+func _can_place(cell: Vector2i, tool: String) -> bool:
+	if not _in_grid(cell) or _is_border(cell):
+		return false
+	var kind: int = int(_cells[cell.y][cell.x])
+	var mark: int = int(_marks[cell.y][cell.x])
+	var has_gate: bool = _gates.has(cell)
+	match tool:
+		"floor":
+			return true
+		"wall":
+			return kind == KIND_EMPTY and mark == MARK_NONE and not _buttons.has(cell) and not has_gate
+		"button":
+			return kind != KIND_WALL and not has_gate
+		"box", "player":
+			if kind == KIND_WALL or has_gate:
+				return false
+			if kind == KIND_BOX or kind == KIND_PLAYER:
+				return (tool == "box") == (kind == KIND_BOX)
+			return true
+		"box_goal", "player_goal":
+			return kind != KIND_WALL and not has_gate
+		"gate":
+			if has_gate:
+				return true
+			return kind == KIND_EMPTY and mark == MARK_NONE and not _buttons.has(cell)
+		_:
+			return true
+
+
+## 放不下的原因（给提示条用）。
+func _place_blocked_reason(cell: Vector2i, tool: String) -> String:
+	var kind: int = int(_cells[cell.y][cell.x])
+	if kind == KIND_WALL:
+		if tool == "gate":
+			return "门只能放在空的地板格上，不能放在墙上"
+		return "这格是墙，不能在上面放东西（先用「地板 / 擦除」擦掉）"
+	if _gates.has(cell) and tool != "gate":
+		return "门格上不能放东西（先用右键或「地板 / 擦除」擦掉门）"
+	if tool == "gate":
+		return "门只能放在空的地板格上：不能压在箱子 / 玩家 / 终点 / 按钮上"
+	if tool == "wall":
+		return "墙只能画在空地板格上：先擦掉这格上的东西"
+	if tool == "box":
+		return "这格已经有玩家起点了：物品不能叠在物品上"
+	if tool == "player":
+		return "这格已经有箱子了：物品不能叠在物品上"
+	return "这里不能放这个"
+
+
+# ---------------------------------------------------------------- 电线：格点吸附与拖画
+
+## 像素 → 最近的格点（半格点阵：格子中心 = (2x+1, 2y+1)，角点 = (2x, 2y)，边中点 = (2x+1, 2y) / (2x, 2y+1)）。
+func _lat_at(pos: Vector2) -> Vector2i:
+	var local: Vector2 = (pos - _origin) / maxf(_ts, 1.0) * 2.0
+	return Vector2i(clampi(int(roundf(local.x)), 0, _cols * 2), clampi(int(roundf(local.y)), 0, _rows * 2))
+
+
+## 格点 → 像素坐标。
+func _lat_to_px(lat: Vector2i) -> Vector2:
+	return _origin + Vector2(lat) * (_ts * 0.5)
+
+
+## 鼠标是否在棋盘范围内（tol 以格为单位，允许压到棋盘外一点）。
+func _pos_in_board(pos: Vector2, tol: float = 0.5) -> bool:
+	var local: Vector2 = (pos - _origin) / maxf(_ts, 1.0)
+	return local.x >= -tol and local.y >= -tol and local.x <= float(_cols) + tol and local.y <= float(_rows) + tol
+
+
+## 从格点 a 出发，把鼠标位置吸附成最近的“与 a 水平 / 竖直 / 45° 对齐”的格点（终点），限制在盘面格点范围内。
+## 鼠标几乎就在 a 上（投影不足半步）时返回 a 本身。
+func _wire_snap_end(a: Vector2i, mouse: Vector2) -> Vector2i:
+	var local: Vector2 = (mouse - _origin) / maxf(_ts, 1.0) * 2.0
+	var dx: float = local.x - float(a.x)
+	var dy: float = local.y - float(a.y)
+	var best_dir := Vector2i.ZERO
+	var best_score: float = 0.35     # 至少朝某个方向走出约半步，否则视为没拖动
+	for dir: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]:
+		var dir_len: float = sqrt(float(dir.x * dir.x + dir.y * dir.y))
+		var score: float = (dx * float(dir.x) + dy * float(dir.y)) / dir_len
+		if score > best_score:
+			best_score = score
+			best_dir = dir
+	if best_dir == Vector2i.ZERO:
+		return a
+	var proj: float = (dx * float(best_dir.x) + dy * float(best_dir.y)) / float(best_dir.x * best_dir.x + best_dir.y * best_dir.y)
+	var steps: int = maxi(int(roundf(proj)), 0)
+	# 不超出盘面格点范围
+	if best_dir.x > 0:
+		steps = mini(steps, _cols * 2 - a.x)
+	elif best_dir.x < 0:
+		steps = mini(steps, a.x)
+	if best_dir.y > 0:
+		steps = mini(steps, _rows * 2 - a.y)
+	elif best_dir.y < 0:
+		steps = mini(steps, a.y)
+	return a + best_dir * maxi(steps, 0)
+
+
+## 电线工具左键按下：记住起点格点，开始拖画。
+func _begin_wire(pos: Vector2) -> void:
+	if not _pos_in_board(pos):
+		return
+	_wire_from = _lat_at(pos)
+	_wire_to = _wire_from
+	_wire_drawing = true
+	queue_redraw()
+
+
+## 拖画中：终点吸附到与起点水平 / 竖直 / 45° 的最近格点。
+func _wire_drag_to(pos: Vector2) -> void:
+	if not _wire_drawing:
+		return
+	_wire_to = _wire_snap_end(_wire_from, pos)
+	queue_redraw()
+
+
+## 松开左键：把起点 → 终点这一条直线（拆成单位线段）画进 _wires（已有的线段不重复加）。
+## 画完自动连通：不需要手动“连线”，端点落在按钮 / 门的格子中心就算接上。
+func _end_wire(commit: bool = true) -> void:
+	if not _wire_drawing:
+		return
+	_wire_drawing = false
+	var a: Vector2i = _wire_from
+	var b: Vector2i = _wire_to
+	_wire_from = Vector2i(-99, -99)
+	_wire_to = Vector2i(-99, -99)
+	if commit and a != b:
+		var added := 0
+		for u in SokobanScript.wire_units_from_segment(a.x, a.y, b.x, b.y):
+			if not _wires.has(u):
+				_wires[u] = true
+				added += 1
+		if added > 0:
+			_after_edit()
+			return
+	queue_redraw()
+
+
+## 点到线段的距离（像素）。
+func _dist_point_segment(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab: Vector2 = b - a
+	var l2: float = ab.length_squared()
+	if l2 <= 0.0001:
+		return p.distance_to(a)
+	var t: float = clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+
+## 电线工具右键：擦掉离 pos 最近的那根单位电线（距离在 ~0.38 格以内）。
+func _erase_wire_at(pos: Vector2) -> bool:
+	if _wires.is_empty():
+		return false
+	var found := false
+	var best_key := Vector4i.ZERO
+	var best_d: float = _ts * 0.38
+	for u in _wires.keys():
+		var k: Vector4i = u
+		var d: float = _dist_point_segment(pos, _lat_to_px(Vector2i(k.x, k.y)), _lat_to_px(Vector2i(k.z, k.w)))
+		if d <= best_d:
+			found = true
+			best_d = d
+			best_key = k
+	if not found:
+		return false
+	_wires.erase(best_key)
+	_after_edit()
+	return true
+
+
+## 在指定格子上使用工具（erase = true 或 tool = "" / "floor" 表示擦除整格）。
 ## pos = 鼠标位置：单向门工具用它判断落在格子的哪个三角形区域（决定放哪条边 / 擦哪条边）；其他工具忽略。
 func _paint(cell: Vector2i, tool: String, erase: bool = false, pos: Vector2 = Vector2.INF) -> void:
 	if not _in_grid(cell):
@@ -396,37 +698,42 @@ func _paint(cell: Vector2i, tool: String, erase: bool = false, pos: Vector2 = Ve
 	var r: int = cell.y
 	var c: int = cell.x
 	var effective: String = "" if erase else tool
+	if effective == "button" or effective == "gate":
+		_apply_mech_cell(cell, effective, false)
+		return
+	if effective != "" and not _can_place(cell, effective):
+		_push_toast(_place_blocked_reason(cell, effective), Color("#ffcf80"))
+		return
 	match effective:
 		"", "floor":
 			_cells[r][c] = KIND_EMPTY
 			_marks[r][c] = MARK_NONE
+			_buttons.erase(cell)
+			_gates.erase(cell)
 		"wall":
 			_cells[r][c] = KIND_WALL
 			_marks[r][c] = MARK_NONE
+			_buttons.erase(cell)
+			_gates.erase(cell)
 		"box":
-			if int(_marks[r][c]) == MARK_PLAYER_GOAL:
-				_marks[r][c] = MARK_NONE
+			# 物品层：只改物品，保留底下的地毯（箱子终点 / 玩家终点 / 按钮）
 			_cells[r][c] = KIND_BOX
 		"box_goal":
-			if int(_cells[r][c]) == KIND_WALL:
-				_cells[r][c] = KIND_EMPTY
+			# 地毯层（箱子终点）：保留已有物品（箱子 / 玩家）与按钮，换掉另一种终点
 			_marks[r][c] = MARK_BOX_GOAL
 		"player":
-			# 玩家起点只能有 1 个：先把旧的清掉
+			# 玩家起点只能有 1 个：旧位置清掉玩家，保留那格的地毯（终点 / 按钮）
 			for rr in _rows:
 				for cc in _cols:
 					if int(_cells[rr][cc]) == KIND_PLAYER and not (rr == r and cc == c):
 						_cells[rr][cc] = KIND_EMPTY
-			if int(_marks[r][c]) == MARK_PLAYER_GOAL:
-				_marks[r][c] = MARK_NONE
 			_cells[r][c] = KIND_PLAYER
 		"player_goal":
-			# 玩家终点只能有 1 个，且不能和玩家 / 箱子 / 墙同格
+			# 玩家终点只能有 1 个：地毯层，保留已有物品（箱子 / 玩家）与按钮，换掉箱子终点
 			for rr in _rows:
 				for cc in _cols:
 					if int(_marks[rr][cc]) == MARK_PLAYER_GOAL and not (rr == r and cc == c):
 						_marks[rr][cc] = MARK_NONE
-			_cells[r][c] = KIND_EMPTY
 			_marks[r][c] = MARK_PLAYER_GOAL
 		_:
 			return
@@ -445,6 +752,9 @@ func _resize(new_cols: int, new_rows: int, anchor_right: bool = false, anchor_bo
 	var old_cells: Array = _cells
 	var old_marks: Array = _marks
 	var old_doors: Dictionary = _doors
+	var old_buttons: Dictionary = _buttons
+	var old_gates: Dictionary = _gates
+	var old_wires: Dictionary = _wires
 	var oc: int = _cols
 	var orow: int = _rows
 	# 旧内容在新盘面里的偏移：固定右边界 → 变宽时整体右移（左边补新列）；固定下边界 → 变高时整体下移（上边补新行）
@@ -471,12 +781,26 @@ func _resize(new_cols: int, new_rows: int, anchor_right: bool = false, anchor_bo
 	_doors = {}
 	for key in old_doors.keys():
 		_doors[Vector3i(int(key.x) + off_x, int(key.y) + off_y, int(key.z))] = old_doors[key]
+	# 按钮 / 门随格子平移；电线是格点坐标（半格单位），整体平移 2 * 偏移，超出新盘面范围的单位线段截掉
+	_buttons = {}
+	for bc in old_buttons.keys():
+		_buttons[Vector2i(int(bc.x) + off_x, int(bc.y) + off_y)] = true
+	_gates = {}
+	for gc in old_gates.keys():
+		_gates[Vector2i(int(gc.x) + off_x, int(gc.y) + off_y)] = true
+	_wires = {}
+	for u in old_wires.keys():
+		var na := Vector2i(int(u.x) + off_x * 2, int(u.y) + off_y * 2)
+		var nb := Vector2i(int(u.z) + off_x * 2, int(u.w) + off_y * 2)
+		if na.x >= 0 and na.y >= 0 and nb.x >= 0 and nb.y >= 0 and na.x <= nc * 2 and nb.x <= nc * 2 and na.y <= nr * 2 and nb.y <= nr * 2:
+			_wires[SokobanScript.wire_key(na, nb)] = true
 	_enforce_border()
 	_after_edit()
 
 
 func _after_edit() -> void:
 	_prune_doors()
+	_prune_mechs()
 	_refresh_ui()
 	queue_redraw()
 
@@ -619,24 +943,42 @@ func _unhandled_input(event: InputEvent) -> void:
 					_begin_resize(g)
 					get_viewport().set_input_as_handled()
 					return
+				if _tool == "wire":
+					# 电线工具：左键按住拖动，从最近的格点画到另一个格点（松开时落线）
+					_begin_wire(mb.position)
+					get_viewport().set_input_as_handled()
+					return
 				# 在棋盘外按下也可以，拖进棋盘后从进入的格子开始连续绘制
 				_begin_stroke(mb.position, false)
 				get_viewport().set_input_as_handled()
 			else:
 				if _drag_kind != "":
 					_end_resize()
+				if _wire_drawing:
+					_end_wire(true)
 				_end_stroke()
 		elif mb.button_index == MOUSE_BUTTON_RIGHT:
 			if mb.pressed:
+				if _tool == "wire":
+					# 电线工具：右键点 / 拖擦除最近的单位电线
+					_wire_erasing = true
+					_erase_wire_at(mb.position)
+					get_viewport().set_input_as_handled()
+					return
 				# 右键同样支持按住拖动，连续擦除划过 / 跳过的格子
 				_begin_stroke(mb.position, true)
 				get_viewport().set_input_as_handled()
 			else:
+				_wire_erasing = false
 				_end_stroke()
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if _drag_kind != "":
 			_drag_resize_to(mm.position)
+		elif _wire_drawing:
+			_wire_drag_to(mm.position)
+		elif _wire_erasing:
+			_erase_wire_at(mm.position)
 		elif _painting:
 			# 真实鼠标事件里按键若已松开（在窗外松手等情况）就结束笔画；测试合成的移动事件 button_mask 为 0，照常连画。
 			var mask: int = mm.button_mask
@@ -727,6 +1069,8 @@ func _process(delta: float) -> void:
 			shape = Input.CURSOR_FDIAGSIZE
 		"tr", "bl":
 			shape = Input.CURSOR_BDIAGSIZE
+	if _tool == "wire" and _drag_kind == "" and _hover_grip == "":
+		shape = Input.CURSOR_CROSS
 	Input.set_default_cursor_shape(shape)
 	if _toast_t > 0.0:
 		_toast_t = maxf(0.0, _toast_t - delta)
@@ -901,10 +1245,12 @@ func _make_tool_button(tool: String) -> Button:
 	match tool:
 		"floor", "box_goal", "player_goal":
 			w = 86.0
-		"box", "player":
+		"box", "player", "button", "wire":
 			w = 58.0
 		"door":
 			w = 78.0
+		"gate":
+			w = 46.0
 	b.custom_minimum_size = Vector2(w, 38)
 	_apply_toggle_style(b)
 	return b
@@ -1017,10 +1363,16 @@ func _make_button(text: String, primary: bool, min_w: float = 92.0, min_h: float
 func _set_tool(tool: String) -> void:
 	if not TOOL_LABELS.has(tool):
 		return
+	if tool != "wire":
+		_wire_drawing = false
+		_wire_erasing = false
+		_wire_from = Vector2i(-99, -99)
+		_wire_to = Vector2i(-99, -99)
 	_tool = tool
 	for key in _tool_buttons.keys():
 		(_tool_buttons[key] as Button).button_pressed = (key == tool)
 	_refresh_ui()
+	queue_redraw()
 
 
 func _on_tool_pressed(tool: String) -> void:
@@ -1041,7 +1393,7 @@ func _toggle_door_reverse() -> void:
 
 ## 底栏操作提示（随单向门方向开关变化）。
 func _tip_text() -> String:
-	return "左键绘制（可拖动连画）　·　右键擦除　·　拖四条边 / 四个角的手柄：改盘面大小　·　单向门：鼠标在格子里靠哪条边（对角线分四块）就放到哪条边上，按 R 反向（当前：%s）" % ("朝里" if _door_rev else "朝外")
+	return "左键绘制（可拖动连画）　·　右键擦除　·　拖四条边 / 四个角的手柄：改盘面大小　·　电线：按住从格点拖到格点（水平 / 竖直 / 45° 自动吸附，接上按钮和门就自动连通，右键擦除）　·　单向门：鼠标在格子里靠哪条边（对角线分四块）就放到哪条边上，按 R 反向（当前：%s）" % ("朝里" if _door_rev else "朝外")
 
 
 func _on_name_changed(_text: String) -> void:
@@ -1055,7 +1407,7 @@ func _refresh_ui() -> void:
 	if _tip_label != null:
 		_tip_label.text = _tip_text()
 	var rows: Array = _to_rows()
-	var v: Dictionary = CustomLevelsScript.validate(rows, _to_doors())
+	var v: Dictionary = CustomLevelsScript.validate(rows, _to_doors(), _to_wires(), _to_buttons(), _to_gates())
 	var ok: bool = bool(v["ok"])
 	if ok:
 		_status_label.text = "关卡完整，可以试玩 / 保存"
@@ -1091,7 +1443,7 @@ func _on_saved_selected(idx: int) -> void:
 	if idx <= 0 or idx > _saved_list.size():
 		return
 	var item: Dictionary = _saved_list[idx - 1]
-	_from_level(item["rows"], item.get("doors", []))
+	_from_level(item["rows"], item.get("doors", []), item.get("wires", []), item.get("buttons", []), item.get("gates", []))
 	_name_edit.text = String(item["name"])
 	_recalc_layout()
 	_refresh_ui()
@@ -1112,21 +1464,27 @@ func _push_toast(text: String, col: Color, dur: float = 2.2) -> void:
 func _on_playtest() -> void:
 	var rows: Array = _to_rows()
 	var doors: Array = _to_doors()
-	var v: Dictionary = CustomLevelsScript.validate(rows, doors)
+	var wires: Array = _to_wires()
+	var buttons: Array = _to_buttons()
+	var gates: Array = _to_gates()
+	var v: Dictionary = CustomLevelsScript.validate(rows, doors, wires, buttons, gates)
 	if not bool(v["ok"]):
 		_push_toast("关卡还不完整，先补全再试玩", Color("#ffcf80"))
 		return
 	var nm: String = _name_edit.text.strip_edges()
 	if nm == "":
 		nm = "未命名关卡"
-	EditorStateScript.set_playtest(rows, nm, doors)
+	EditorStateScript.set_playtest(rows, nm, doors, wires, buttons, gates)
 	_goto_main()
 
 
 func _on_save() -> void:
 	var rows: Array = _to_rows()
 	var doors: Array = _to_doors()
-	var v: Dictionary = CustomLevelsScript.validate(rows, doors)
+	var wires: Array = _to_wires()
+	var buttons: Array = _to_buttons()
+	var gates: Array = _to_gates()
+	var v: Dictionary = CustomLevelsScript.validate(rows, doors, wires, buttons, gates)
 	if not bool(v["ok"]):
 		_push_toast("关卡还不完整，不能保存", Color("#ffcf80"))
 		return
@@ -1135,7 +1493,7 @@ func _on_save() -> void:
 		_push_toast("先给关卡起个名称（顶栏「名称」）", Color("#ffcf80"))
 		_name_edit.grab_focus()
 		return
-	var res: Dictionary = CustomLevelsScript.upsert(nm, rows, doors, _levels_path)
+	var res: Dictionary = CustomLevelsScript.upsert(nm, rows, doors, _levels_path, wires, buttons, gates)
 	if bool(res["ok"]):
 		_refresh_saved_option()
 		_refresh_ui()
@@ -1150,7 +1508,7 @@ func _on_save() -> void:
 func _on_copy_text() -> void:
 	var rows: Array = _to_rows()
 	var doors: Array = _to_doors()
-	var text: String = CustomLevelsScript.rows_to_text(rows, doors)
+	var text: String = CustomLevelsScript.rows_to_text(rows, doors, _to_wires(), _to_buttons(), _to_gates())
 	DisplayServer.clipboard_set(text)
 	_push_toast("已复制关卡文本（%d × %d）到剪贴板" % [_cols, _rows], Color("#8fe0bd"))
 
@@ -1216,7 +1574,9 @@ func _draw_board() -> void:
 	draw_style_box(_sb(Color(0.0, 0.0, 0.0, 0.32), 26), Rect2(panel.position + Vector2(0.0, 10.0), panel.size + Vector2(0.0, 6.0)))
 	draw_style_box(_sb(Color("#121a2b"), 24, 2, Color("#2c3c59")), panel)
 
-	# 地板与终点标记（严格直角方块）
+	# 绘制层级（从低到高）：地板 → 网格线 → 电线 → 各种终点 → 按钮 → 墙 → 门 → 单向门 → 箱子 / 玩家。
+	# 电线只比地板高一点：所有终点、按钮、墙、门都盖在电线上面。
+	# 地板（严格直角方块）
 	for r in _rows:
 		for c in _cols:
 			if int(_cells[r][c]) == KIND_WALL:
@@ -1224,11 +1584,6 @@ func _draw_board() -> void:
 			var rect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
 			var floor_col: Color = C_FLOOR_A if ((c + r) % 2 == 0) else C_FLOOR_B
 			draw_rect(rect, floor_col)
-			var mark: int = int(_marks[r][c])
-			if mark == MARK_BOX_GOAL:
-				_draw_box_goal_marker(rect.get_center(), 1.0, float(c + r) * 0.6)
-			elif mark == MARK_PLAYER_GOAL:
-				_draw_player_goal_marker(rect.get_center(), 1.0, float(c + r) * 0.6)
 
 	# 网格线：严格直角
 	var grid_col := Color(C_FLOOR_EDGE)
@@ -1244,11 +1599,36 @@ func _draw_board() -> void:
 			if r + 1 < _rows and int(_cells[r + 1][c]) != KIND_WALL:
 				draw_line(Vector2(x0, y0 + _ts), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
 
+	# 电线：灰色 = 还没把按钮和门连起来；金色 = 所在连通分量两端已接上按钮和门（画完自动连接）
+	_draw_wires_editor()
+
+	# 各种终点标记：位于电线之上，不会被电线盖住
+	for r in _rows:
+		for c in _cols:
+			if int(_cells[r][c]) == KIND_WALL:
+				continue
+			var mark: int = int(_marks[r][c])
+			if mark != MARK_BOX_GOAL and mark != MARK_PLAYER_GOAL:
+				continue
+			var mrect := Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts))
+			if mark == MARK_BOX_GOAL:
+				_draw_box_goal_marker(mrect.get_center(), 1.0, float(c + r) * 0.6)
+			else:
+				_draw_player_goal_marker(mrect.get_center(), 1.0, float(c + r) * 0.6)
+
+	# 按钮：空地格上的浅绿色踏板（在电线与终点之上）
+	for c: Vector2i in _buttons.keys():
+		_draw_button_cell(c, 1.0)
+
 	# 墙
 	for r in _rows:
 		for c in _cols:
 			if int(_cells[r][c]) == KIND_WALL:
 				_draw_wall_cell(Rect2(_origin + Vector2(c, r) * _ts, Vector2(_ts, _ts)), Vector2i(c, r), _is_border(Vector2i(c, r)), 1.0)
+
+	# 门（占一格；编辑器里统一画成关着的样子：深一档的绿色 + 2.5D 凸边 + 中间菱形）
+	for c: Vector2i in _gates.keys():
+		_draw_gate_cell(c, 1.0)
 
 	# 单向门：贴在格子边界上，不占格子
 	_draw_doors()
@@ -1264,6 +1644,9 @@ func _draw_board() -> void:
 				_draw_box(center, int(_marks[r][c]) == MARK_BOX_GOAL, 1.0)
 			else:
 				_draw_player(center, 1.0)
+
+	# 电线工具的拖动预览画在最上面（只是操作提示，不参与层级）
+	_draw_wire_preview()
 
 
 ## 箱子终点标记（金色圆环 + 中心点）；fade < 1 用于悬停时的虚化预览。
@@ -1403,6 +1786,143 @@ func _draw_player(c: Vector2, fade: float = 1.0) -> void:
 		draw_rect(Rect2(ep + Vector2(0.0, s * 0.025) - Vector2(pr, pr), Vector2(pr * 2.0, pr * 2.0)), Color(C_PLAYER_EYE.r, C_PLAYER_EYE.g, C_PLAYER_EYE.b, fade))
 
 
+## 按钮踏板（画在空地格上）：浅绿色方框底座 + 内芯；fade < 1 用于悬停虚化预览。
+func _draw_button_cell(cell: Vector2i, fade: float = 1.0) -> void:
+	var s: float = _ts
+	var c: Vector2 = _origin + (Vector2(cell) + Vector2(0.5, 0.5)) * s
+	var pulse: float = 0.5 + 0.5 * sin(_time * 3.4 + float(cell.x + cell.y))
+	var outer_sz: float = s * 0.60
+	var outer := Rect2(c - Vector2(outer_sz, outer_sz) * 0.5, Vector2(outer_sz, outer_sz))
+	draw_rect(outer, Color(0.34, 0.62, 0.47, 0.40 * fade))
+	draw_rect(outer, Color(C_MECH_GREEN.r, C_MECH_GREEN.g, C_MECH_GREEN.b, (0.62 + 0.22 * pulse) * fade), false, maxf(1.5, s * 0.045))
+	var inner_sz: float = s * 0.36
+	var inner := Rect2(c - Vector2(inner_sz, inner_sz) * 0.5, Vector2(inner_sz, inner_sz))
+	draw_rect(inner, Color(0.55, 0.80, 0.66, 0.42 * fade))
+
+
+## 门（占一格）：和主场景同一张图（方块 + 内框 + 中间菱形），编辑器里统一按“关着”画——
+## 颜色深一档、无凸边；fade < 1 用于悬停虚化预览。
+func _draw_gate_cell(cell: Vector2i, fade: float = 1.0) -> void:
+	var s: float = _ts
+	var rect := Rect2(_origin + Vector2(cell) * s, Vector2(s, s))
+	var base: Color = C_GATE_CLOSED
+	var light: Color = C_GATE_CLOSED_EDGE
+	draw_rect(rect, Color(base.r, base.g, base.b, fade))
+	var c: Vector2 = rect.get_center()
+	draw_rect(rect.grow(-s * 0.13), Color(light.r, light.g, light.b, 0.50 * fade), false, maxf(1.2, s * 0.028))
+	_draw_diamond_cell(c, s * 0.20, Color(0.14, 0.34, 0.26, 0.92 * fade), Color(0.86, 0.98, 0.92, 0.95 * fade), maxf(1.5, s * 0.05))
+
+
+func _draw_diamond_cell(c: Vector2, r: float, fill: Color, outline: Color, lw: float) -> void:
+	var pts := PackedVector2Array([
+		c + Vector2(0.0, -r), c + Vector2(r, 0.0), c + Vector2(0.0, r), c + Vector2(-r, 0.0),
+	])
+	if fill.a > 0.0:
+		draw_colored_polygon(pts, fill)
+	if outline.a > 0.0 and lw > 0.0:
+		draw_polyline(PackedVector2Array([pts[0], pts[1], pts[2], pts[3], pts[0]]), outline, lw, true)
+
+
+## 编辑器里哪些电线线段已经“接通”：所在连通分量里同时有按钮格中心与门格中心（金 = 接通，灰 = 还没接通）。
+## 电线的连接完全由端点重合自动决定——画完就自动连上，不需要额外的连线操作。
+func _wire_lit_set() -> Dictionary:
+	var out: Dictionary = {}
+	if _wires.is_empty() or _buttons.is_empty() or _gates.is_empty():
+		return out
+	var adj: Dictionary = {}
+	for u in _wires.keys():
+		var k: Vector4i = u
+		var a := Vector2i(k.x, k.y)
+		var b := Vector2i(k.z, k.w)
+		if not adj.has(a):
+			adj[a] = []
+		if not adj.has(b):
+			adj[b] = []
+		(adj[a] as Array).append(b)
+		(adj[b] as Array).append(a)
+	var btn_pts: Dictionary = {}
+	for bc in _buttons.keys():
+		btn_pts[SokobanScript.cell_center_lat(bc)] = true
+	var gate_pts: Dictionary = {}
+	for gc in _gates.keys():
+		gate_pts[SokobanScript.cell_center_lat(gc)] = true
+	var seen: Dictionary = {}
+	var lit_pts: Dictionary = {}
+	for start in adj.keys():
+		if seen.has(start):
+			continue
+		var comp: Array = [start]
+		seen[start] = true
+		var has_btn := false
+		var has_gate := false
+		var head := 0
+		while head < comp.size():
+			var p: Vector2i = comp[head]
+			head += 1
+			if btn_pts.has(p):
+				has_btn = true
+			if gate_pts.has(p):
+				has_gate = true
+			for q in (adj[p] as Array):
+				if not seen.has(q):
+					seen[q] = true
+					comp.append(q)
+		if has_btn and has_gate:
+			for p in comp:
+				lit_pts[p] = true
+	for u in _wires.keys():
+		var k: Vector4i = u
+		if lit_pts.has(Vector2i(k.x, k.y)):
+			out[k] = true
+	return out
+
+
+## 编辑器里的电线：每根单位线段一条（灰色 = 还没接通，金色 = 已把按钮和门连起来）。
+func _draw_wires_editor() -> void:
+	if _wires.is_empty():
+		return
+	var s: float = _ts
+	var lit: Dictionary = _wire_lit_set()
+	var lw_out: float = maxf(2.0, s * 0.15)
+	var lw_in: float = maxf(1.4, s * 0.085)
+	var r_joint: float = lw_in * 0.5
+	for u in _wires.keys():
+		var k: Vector4i = u
+		var a: Vector2 = _lat_to_px(Vector2i(k.x, k.y))
+		var b: Vector2 = _lat_to_px(Vector2i(k.z, k.w))
+		var col: Color = C_WIRE_ON if lit.has(k) else C_WIRE_OFF
+		var dark: Color = C_WIRE_ON_DARK if lit.has(k) else C_WIRE_OFF_DARK
+		draw_line(a, b, dark, lw_out, true)
+		draw_line(a, b, col, lw_in, true)
+		draw_circle(a, r_joint, col)
+		draw_circle(b, r_joint, col)
+
+
+## 电线工具的预览：拖画时画出“起点 → 吸附终点”的预览线段与两端圆圈；没拖时在鼠标最近的格点上画一个吸附标记。
+func _draw_wire_preview() -> void:
+	if _tool != "wire":
+		return
+	var s: float = _ts
+	if _wire_drawing:
+		var a: Vector2 = _lat_to_px(_wire_from)
+		var b: Vector2 = _lat_to_px(_wire_to)
+		if a != b:
+			draw_line(a, b, C_WIRE_OFF_DARK, maxf(2.0, s * 0.15), true)
+			draw_line(a, b, Color(1.0, 0.88, 0.50, 0.88), maxf(1.5, s * 0.085), true)
+		var ring := Color(1.0, 0.92, 0.6, 0.95)
+		var lw: float = maxf(1.5, s * 0.04)
+		draw_arc(a, s * 0.11, 0.0, TAU, 16, ring, lw, true)
+		draw_arc(b, s * 0.11, 0.0, TAU, 16, ring, lw, true)
+		draw_circle(a, s * 0.05, ring)
+		draw_circle(b, s * 0.05, ring)
+	elif not _painting and not _wire_erasing and _drag_kind == "" and _hover_grip == "" and _pos_in_board(_hover_pos):
+		var snap: Vector2i = _lat_at(_hover_pos)
+		var c: Vector2 = _lat_to_px(snap)
+		var pulse: float = 0.5 + 0.5 * sin(_time * 5.0)
+		draw_arc(c, s * (0.10 + 0.03 * pulse), 0.0, TAU, 16, Color(1.0, 0.92, 0.6, 0.75), maxf(1.5, s * 0.035), true)
+		draw_circle(c, s * 0.04, Color(1.0, 0.92, 0.6, 0.9))
+
+
 ## 某个方向的手柄当前是否高亮（悬停或正在拖动；拖角时相邻两条边一起亮）。
 func _grip_side_active(side: String) -> bool:
 	var k: String = _drag_kind if _drag_kind != "" else _hover_grip
@@ -1457,14 +1977,18 @@ func _draw_handles() -> void:
 ## - 单向门：按鼠标落在格子的哪个三角形，在对应的那条边上预览一扇门（绿色箭头朝外，按 R 反向就是朝里）；
 ## - 墙 / 箱子 / 箱子终点 / 玩家 / 玩家终点：在悬停格上预览虚化的物品；外圈（固定墙）只画红色提示框。
 func _draw_hover() -> void:
-	if _drag_kind != "" or _painting or _hover_grip != "":
+	if _drag_kind != "" or _painting or _wire_drawing or _wire_erasing or _hover_grip != "":
 		return
 	var cell: Vector2i = _hover_cell
 	if not _in_grid(cell):
 		return
 	var rect := Rect2(_origin + Vector2(cell) * _ts, Vector2(_ts, _ts))
+	# 外圈（固定墙）以及按层级放不下的格子：高亮框显示为红色
 	var border_cell: bool = _is_border(cell)
-	var col := Color(1.0, 0.62, 0.55, 0.75) if border_cell else Color(0.55, 0.88, 1.0, 0.72)
+	var blocked_cell: bool = border_cell
+	if not blocked_cell and _tool != "door" and _tool != "wire" and _tool != "floor":
+		blocked_cell = not _can_place(cell, _tool)
+	var col := Color(1.0, 0.62, 0.55, 0.75) if blocked_cell else Color(0.55, 0.88, 1.0, 0.72)
 	draw_style_box(_sb(Color(col.r, col.g, col.b, 0.08), int(_ts * 0.16), 2, col), rect.grow(-2.0))
 	if _tool == "door":
 		var out_dir: Vector2i = _triangle_dir(cell, _hover_pos)
@@ -1472,7 +1996,10 @@ func _draw_hover() -> void:
 			var want: Vector2i = -out_dir if _door_rev else out_dir
 			_draw_edge_door(_edge_mid_px(cell, out_dir), want, 0.55)
 		return
-	if border_cell:
+	if _tool == "wire":
+		# 吸附标记由 _draw_wire_preview 画，这里只保留格子高亮框
+		return
+	if blocked_cell:
 		return
 	var center: Vector2 = rect.get_center()
 	match _tool:
@@ -1486,6 +2013,10 @@ func _draw_hover() -> void:
 			_draw_player(center, 0.55)
 		"player_goal":
 			_draw_player_goal_marker(center, 0.68)
+		"button":
+			_draw_button_cell(cell, 0.55)
+		"gate":
+			_draw_gate_cell(cell, 0.55)
 
 
 func _draw_toast() -> void:

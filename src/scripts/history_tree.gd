@@ -3,6 +3,7 @@ extends RefCounted
 ## 时间线（历史树）：每一次成功的移动是一个节点。
 ## 撤销 = 指针回到父节点（历史保留）；正常移动必定创建节点。
 ## 时间回溯分叉（add_jump）时，旧节点保留，但从分叉点摘下旧子分支、挂上跳转节点。
+## 每个节点还记着 log_idx：这个节点对应的时刻，玩家实际走过的路径（动画/旧我用的 _log）已经走到第几格。
 
 var nodes: Array[Dictionary] = []
 var current: int = 0
@@ -21,13 +22,14 @@ func reset(player: Vector2i, boxes: Array[Vector2i]) -> void:
 		"moves": 0,
 		"pushes": 0,
 		"pushed": false,
+		"log_idx": 0,
 		"children": [] as Array[int],
 	})
 	current = 0
 
 
 ## 记录一步成功移动，返回（可能复用已有分支后的）新指针节点 id。
-func record_move(dir: Vector2i, pushed: bool, player: Vector2i, boxes: Array[Vector2i], moves: int, pushes: int) -> int:
+func record_move(dir: Vector2i, pushed: bool, player: Vector2i, boxes: Array[Vector2i], moves: int, pushes: int, log_idx: int = -1) -> int:
 	var cur: Dictionary = nodes[current]
 	for cid in cur["children"]:
 		if nodes[cid]["kind"] == "move" and nodes[cid]["dir"] == dir:
@@ -45,6 +47,7 @@ func record_move(dir: Vector2i, pushed: bool, player: Vector2i, boxes: Array[Vec
 		"moves": moves,
 		"pushes": pushes,
 		"pushed": pushed,
+		"log_idx": log_idx if log_idx >= 0 else moves,
 		"children": [] as Array[int],
 	})
 	cur["children"].append(id)
@@ -63,7 +66,7 @@ func detach_child(parent_id: int, child_id: int) -> void:
 
 
 ## 在 parent_id 下新建一个时间回溯分叉节点：盘面/计数与 parent 相同，深度 +1，成为当前节点。
-func add_jump(parent_id: int, player: Vector2i, boxes: Array, moves: int, pushes: int) -> int:
+func add_jump(parent_id: int, player: Vector2i, boxes: Array, moves: int, pushes: int, log_idx: int = -1) -> int:
 	if parent_id < 0 or parent_id >= nodes.size():
 		return current
 	var par: Dictionary = nodes[parent_id]
@@ -79,6 +82,7 @@ func add_jump(parent_id: int, player: Vector2i, boxes: Array, moves: int, pushes
 		"moves": moves,
 		"pushes": pushes,
 		"pushed": false,
+		"log_idx": log_idx if log_idx >= 0 else moves,
 		"children": [] as Array[int],
 	})
 	(par["children"] as Array).append(id)

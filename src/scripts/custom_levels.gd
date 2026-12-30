@@ -3,16 +3,23 @@ extends RefCounted
 ## 自定义关卡工具：结构校验、地图文本导出、存档读写（user://custom_levels.json）。
 ## 编辑器与主场景共用；校验只查“结构是否合法可玩”，不检查关卡是否有解。
 ##
-## 一个关卡 = 格子行 rows + 单向门列表 doors：
-##   rows  每格一个字符：# 墙、空格 地板、. 箱子终点、$ 箱子、* 箱子在箱子终点、@ 玩家、+ 玩家在箱子终点、E 玩家终点；
-##   doors 每项 [x, y, axis, dir_x, dir_y]（见 Sokoban.edge_key / door_entry）。单向门贴在两个相邻格子的公共边上，
-##         不占格子：axis = 0 是 (x,y) 与 (x+1,y) 之间的竖边，axis = 1 是 (x,y) 与 (x,y+1) 之间的横边；
-##         (dir_x, dir_y) 是唯一允许跨过这条边的移动方向，反向相当于墙。
+## 一个关卡 = 格子行 rows + 单向门列表 doors + 机关（电线 wires / 按钮 buttons / 门 gates）：
+##   rows    每格一个字符：# 墙、空格 地板、. 箱子终点、$ 箱子、* 箱子在箱子终点、@ 玩家、+ 玩家在箱子终点、E 玩家终点、
+##           e 玩家起点在玩家终点上（E 上站人）、b 箱子在玩家终点上（E 上压箱子）；
+##   doors   每项 [x, y, axis, dir_x, dir_y]（见 Sokoban.edge_key / door_entry）。单向门贴在两个相邻格子的公共边上，
+##           不占格子：axis = 0 是 (x,y) 与 (x+1,y) 之间的竖边，axis = 1 是 (x,y) 与 (x,y+1) 之间的横边；
+##           (dir_x, dir_y) 是唯一允许跨过这条边的移动方向，反向相当于墙。
+##   wires   每项 [ax, ay, bx, by]：电线单位线段的两端（格点坐标 = 格子坐标 × 2；只能水平 / 竖直 / 45°）；
+##   buttons 每项 [x, y]：按钮所在的格子（地毯类，可放在空地 / 终点 / 玩家人箱所在格上，人 / 箱子踩上去触发）；
+##   gates   每项 [x, y]：门所在的格子（阻挡实体，只能放在空的地板格上；关着时是墙，被连通的按钮触发时变回空地）。
 
 const SAVE_PATH := "user://custom_levels.json"
 const MIN_SIDE := 4
 ## “复制文本”里格子行与单向门列表之间的分隔行；门按“尾格列,行,箭头”每行一扇。
 const DOOR_SECTION := "--- 单向门（尾格列,行,箭头↑↓←→）---"
+const BUTTON_SECTION := "--- 按钮（列,行）---"
+const GATE_SECTION := "--- 门（列,行）---"
+const WIRE_SECTION := "--- 电线（起点列,行 -> 终点列,行；格点坐标 = 格子坐标×2）---"
 ## 旧版单向门字符（以前占一格）→ 允许通过的方向；只用于迁移旧存档。
 const LEGACY_DOOR_CHARS := {
 	"^": Vector2i(0, -1),
@@ -51,9 +58,29 @@ static func normalize_doors(doors: Array) -> Array:
 	return out
 
 
+static func _cell_in(width: int, height: int, pos: Vector2i) -> bool:
+	return pos.x >= 0 and pos.y >= 0 and pos.x < width and pos.y < height
+
+
+static func _array_or_empty(v: Variant) -> Array:
+	if typeof(v) == TYPE_ARRAY:
+		return v as Array
+	return []
+
+
+## 把机关条目规范成存档格式：{ "wires": [...], "buttons": [...], "gates": [...] }。
+static func normalize_mechanisms(wires: Array, buttons: Array, gates: Array) -> Dictionary:
+	return {
+		"wires": Sokoban.normalize_wires(wires),
+		"buttons": Sokoban.normalize_cell_list(buttons),
+		"gates": Sokoban.normalize_cell_list(gates),
+	}
+
+
 ## 校验关卡结构。返回：
-## { "ok": bool, "errors": Array[String], "boxes": int, "goals": int, "player": int, "player_goals": int, "doors": int }
-static func validate(rows: Array, doors: Array = []) -> Dictionary:
+## { "ok": bool, "errors": Array[String], "boxes": int, "goals": int, "player": int, "player_goals": int,
+##   "doors": int, "wires": int, "buttons": int, "gates": int }
+static func validate(rows: Array, doors: Array = [], wires: Array = [], buttons: Array = [], gates: Array = []) -> Dictionary:
 	var errors: Array[String] = []
 	var boxes := 0
 	var goals := 0
@@ -62,7 +89,7 @@ static func validate(rows: Array, doors: Array = []) -> Dictionary:
 	var door_count := 0
 	if rows.is_empty():
 		errors.append("盘面为空")
-		return {"ok": false, "errors": errors, "boxes": 0, "goals": 0, "player": 0, "player_goals": 0, "doors": 0}
+		return {"ok": false, "errors": errors, "boxes": 0, "goals": 0, "player": 0, "player_goals": 0, "doors": 0, "wires": 0, "buttons": 0, "gates": 0}
 
 	var width: int = String(rows[0]).length()
 	var height: int = rows.size()
@@ -90,6 +117,12 @@ static func validate(rows: Array, doors: Array = []) -> Dictionary:
 					player += 1
 					goals += 1
 				"E":
+					player_goals += 1
+				"e":
+					player += 1
+					player_goals += 1
+				"b":
+					boxes += 1
 					player_goals += 1
 				"^", "v", "V", "<", ">":
 					# 单向门现在贴在格子边界上、不占格子；格子行里出现旧的门字符直接指出问题
@@ -149,6 +182,67 @@ static func validate(rows: Array, doors: Array = []) -> Dictionary:
 	elif boxes != goals:
 		errors.append("箱子 %d 个，箱子终点 %d 个，数量要一致" % [boxes, goals])
 
+	# 机关：按钮 / 门占格子（空地格，不能是墙、不能同格）；电线是格点坐标的单位线段（水平 / 竖直 / 45°）
+	var wire_count := 0
+	var button_count := 0
+	var gate_count := 0
+	var seen_buttons := {}
+	var seen_gates := {}
+	if same_len and width >= 1 and height >= 1:
+		for entry in buttons:
+			var bc: Vector2i = Sokoban.parse_cell_entry(entry)
+			if not _cell_in(width, height, bc):
+				errors.append("按钮数据格式不对或超出盘面：%s" % str(entry))
+				continue
+			if _char_at(rows, bc) == "#":
+				errors.append("按钮只能放在空地上，不能放在墙上（%d,%d）" % [bc.x, bc.y])
+				continue
+			if seen_buttons.has(bc):
+				errors.append("同一格放了不止一个按钮（%d,%d）" % [bc.x, bc.y])
+				continue
+			seen_buttons[bc] = true
+			button_count += 1
+		for entry in gates:
+			var gc: Vector2i = Sokoban.parse_cell_entry(entry)
+			if not _cell_in(width, height, gc):
+				errors.append("门数据格式不对或超出盘面：%s" % str(entry))
+				continue
+			var gch: String = _char_at(rows, gc)
+			if gch == "#":
+				errors.append("门只能放在空地格上，不能放在墙上（%d,%d）" % [gc.x, gc.y])
+				continue
+			if seen_gates.has(gc):
+				errors.append("同一格放了不止一扇门（%d,%d）" % [gc.x, gc.y])
+				continue
+			if seen_buttons.has(gc):
+				errors.append("同一格不能既是按钮又是门（%d,%d）" % [gc.x, gc.y])
+				continue
+			if gch != " ":
+				errors.append("门只能放在空的地板格上，不能压在箱子 / 玩家 / 终点上（%d,%d）" % [gc.x, gc.y])
+				continue
+			seen_gates[gc] = true
+			gate_count += 1
+		var max_lx: int = width * 2
+		var max_ly: int = height * 2
+		var seen_wires := {}
+		for entry in wires:
+			var units: Array[Vector4i] = Sokoban.parse_wire_entry(entry)
+			if units.is_empty():
+				errors.append("电线数据格式不对（须是不为零的水平 / 竖直 / 45° 线段）：%s" % str(entry))
+				continue
+			var inside := true
+			for u in units:
+				if u.x < 0 or u.y < 0 or u.z < 0 or u.w < 0 or u.x > max_lx or u.z > max_lx or u.y > max_ly or u.w > max_ly:
+					inside = false
+					break
+			if not inside:
+				errors.append("电线超出盘面范围（格点坐标应在 0..%d 与 0..%d 之间）：%s" % [max_lx, max_ly, str(entry)])
+				continue
+			for u in units:
+				if not seen_wires.has(u):
+					seen_wires[u] = true
+					wire_count += 1
+
 	return {
 		"ok": errors.is_empty(),
 		"errors": errors,
@@ -157,12 +251,16 @@ static func validate(rows: Array, doors: Array = []) -> Dictionary:
 		"player": player,
 		"player_goals": player_goals,
 		"doors": door_count,
+		"wires": wire_count,
+		"buttons": button_count,
+		"gates": gate_count,
 	}
 
 
-## 把关卡拼成可复制的文本：先是格子行（每行一行字符），有单向门时再空一行列出
-## “尾格列,行,箭头”（0 起始；箭头是允许跨过那条边的方向，门贴在尾格和箭头所指相邻格之间的边上）。
-static func rows_to_text(rows: Array, doors: Array = []) -> String:
+## 把关卡拼成可复制的文本：先是格子行（每行一行字符），然后按顺序追加
+## 单向门（“尾格列,行,箭头”，0 起始；箭头是允许跨过那条边的方向，门贴在尾格和箭头所指相邻格之间的边上）、
+## 按钮 / 门（每行 “列,行”）、电线（每行 “起点列,行 -> 终点列,行”，格点坐标 = 格子坐标 × 2）。没有哪一段就省略哪一段。
+static func rows_to_text(rows: Array, doors: Array = [], wires: Array = [], buttons: Array = [], gates: Array = []) -> String:
 	var lines: Array[String] = []
 	for r in rows:
 		lines.append(String(r))
@@ -179,12 +277,33 @@ static func rows_to_text(rows: Array, doors: Array = []) -> String:
 		lines.append(DOOR_SECTION)
 		for p in parts:
 			lines.append(p)
+	var btn_parts: Array[String] = []
+	for entry in Sokoban.normalize_cell_list(buttons):
+		btn_parts.append("%d,%d" % [int(entry[0]), int(entry[1])])
+	if not btn_parts.is_empty():
+		lines.append(BUTTON_SECTION)
+		for p in btn_parts:
+			lines.append(p)
+	var gate_parts: Array[String] = []
+	for entry in Sokoban.normalize_cell_list(gates):
+		gate_parts.append("%d,%d" % [int(entry[0]), int(entry[1])])
+	if not gate_parts.is_empty():
+		lines.append(GATE_SECTION)
+		for p in gate_parts:
+			lines.append(p)
+	var wire_parts: Array[String] = []
+	for entry in Sokoban.normalize_wires(wires):
+		wire_parts.append("%d,%d -> %d,%d" % [int(entry[0]), int(entry[1]), int(entry[2]), int(entry[3])])
+	if not wire_parts.is_empty():
+		lines.append(WIRE_SECTION)
+		for p in wire_parts:
+			lines.append(p)
 	return "\n".join(lines)
 
 
-## 读取全部已保存的自定义关卡：[{ "name": String, "rows": Array[String], "doors": Array }, ...]。读不到返回空数组。
-## 旧存档（没有 doors 字段、单向门以 ^ v < > 写在格子里）读入时自动迁移：门变成同一格朝箭头方向那条边上的边门，
-## 原来的格子恢复为地板。
+## 读取全部已保存的自定义关卡：
+## [{ "name": String, "rows": Array[String], "doors": Array, "wires": Array, "buttons": Array, "gates": Array }, ...]。读不到返回空数组。
+## 旧存档（没有 doors / wires / buttons / gates 字段）读入时自动补齐：没有门时把格子里的 ^ v < > 迁移成边门、该格恢复为地板。
 static func load_all(path: String = SAVE_PATH) -> Array:
 	var out: Array = []
 	if not FileAccess.file_exists(path):
@@ -229,7 +348,14 @@ static func load_all(path: String = SAVE_PATH) -> Array:
 					else:
 						rebuilt += ch
 				rows[r] = rebuilt
-		out.append({"name": nm, "rows": rows, "doors": doors})
+		var wires_v: Variant = (item as Dictionary).get("wires", null)
+		var buttons_v: Variant = (item as Dictionary).get("buttons", null)
+		var gates_v: Variant = (item as Dictionary).get("gates", null)
+		var mech: Dictionary = normalize_mechanisms(
+			_array_or_empty(wires_v),
+			_array_or_empty(buttons_v),
+			_array_or_empty(gates_v))
+		out.append({"name": nm, "rows": rows, "doors": doors, "wires": mech["wires"], "buttons": mech["buttons"], "gates": mech["gates"]})
 	return out
 
 
@@ -240,7 +366,18 @@ static func save_all(list: Array, path: String = SAVE_PATH) -> bool:
 		var doors_v: Array = []
 		if item.has("doors") and typeof(item["doors"]) == TYPE_ARRAY:
 			doors_v = normalize_doors(item["doors"] as Array)
-		data.append({"name": String(item["name"]), "rows": (item["rows"] as Array).duplicate(), "doors": doors_v})
+		var wires_in: Array = _array_or_empty(item.get("wires", null))
+		var buttons_in: Array = _array_or_empty(item.get("buttons", null))
+		var gates_in: Array = _array_or_empty(item.get("gates", null))
+		var mech: Dictionary = normalize_mechanisms(wires_in, buttons_in, gates_in)
+		data.append({
+			"name": String(item["name"]),
+			"rows": (item["rows"] as Array).duplicate(),
+			"doors": doors_v,
+			"wires": mech["wires"],
+			"buttons": mech["buttons"],
+			"gates": mech["gates"],
+		})
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	if f == null:
 		return false
@@ -250,7 +387,8 @@ static func save_all(list: Array, path: String = SAVE_PATH) -> bool:
 
 
 ## 新增或覆盖同名自定义关卡。返回 { "ok": bool, "replaced": bool, "index": int, "count": int }。
-static func upsert(level_name: String, rows: Array, doors: Array = [], path: String = SAVE_PATH) -> Dictionary:
+## 参数顺序沿用旧签名（path 在第 4 位），机关列表追加在后面，均可省略。
+static func upsert(level_name: String, rows: Array, doors: Array = [], path: String = SAVE_PATH, wires: Array = [], buttons: Array = [], gates: Array = []) -> Dictionary:
 	var nm := level_name.strip_edges()
 	if nm == "":
 		return {"ok": false, "replaced": false, "index": -1, "count": load_all(path).size()}
@@ -261,7 +399,15 @@ static func upsert(level_name: String, rows: Array, doors: Array = [], path: Str
 			idx = i
 			break
 	var replaced := idx >= 0
-	var entry := {"name": nm, "rows": (rows as Array).duplicate(), "doors": normalize_doors(doors)}
+	var mech: Dictionary = normalize_mechanisms(wires, buttons, gates)
+	var entry := {
+		"name": nm,
+		"rows": (rows as Array).duplicate(),
+		"doors": normalize_doors(doors),
+		"wires": mech["wires"],
+		"buttons": mech["buttons"],
+		"gates": mech["gates"],
+	}
 	if replaced:
 		list[idx] = entry
 	else:

@@ -8,7 +8,9 @@ const LevelsScript := preload("res://scripts/levels.gd")
 # 每关参考解法（方向 U/D/L/R）。基础关普通推法可解；
 # 需要时间回溯 / 单向门的关卡这里留空（标准走法由设计者确定）。
 const SOLUTIONS: Array[String] = [
-	"RURR",
+	"URDL",
+	"RDRRDDLURD",
+	"RRRRLL",
 	"",
 	"",
 	"",
@@ -38,6 +40,16 @@ const TIMEFLOW_TEST_ROWS: Array = [
 	"#  $.  #",
 	"#     E#",
 	"########",
+]
+
+# 旧版第 1 关盘面（7×5，玩家 (2,2)、箱子 (3,2)、箱子终点 (4,2)、玩家终点 E (6,2)）。
+# 主场景的时间回溯 / 旧我测试依赖这张固定地图的坐标，独立于正式关卡表，避免关卡改版时连带失效。
+const LEGACY_L1_ROWS: Array = [
+	"#######",
+	"#    E#",
+	"# @$. #",
+	"#     #",
+	"#######",
 ]
 
 var _fails: int = 0
@@ -110,7 +122,7 @@ func _run() -> void:
 	_test_history_tree()
 	print("== 9. 强制推动规则 ==")
 	_test_push_chain()
-	print("== 10. 时间回溯与循环旧我流程 ==")
+	print("== 10. 时间回溯与旧我（落后的影子 / 到回溯点分叉）流程 ==")
 	await _test_time_flow()
 	print("== 11. 教学悬浮窗：关卡下面不显示提示，教学关弹出悬浮窗 ==")
 	await _test_tutorial_hints()
@@ -122,24 +134,35 @@ func _run() -> void:
 	_test_one_way_door()
 	print("== 15. 时间之树视图：X 进入 / 拖动缩放 / 点击选光标 / 确认后自动回主视角 ==")
 	await _test_tree_view()
+	print("== 16. 连续回溯 + 分叉堆叠：旧我落后 lag 步、出生门控、越走越多 ==")
+	await _test_ghost_birth_gate()
+	print("== 17. 关卡回归：第 7 关 / 第 9 关的解在分叉旧我模型下仍能通关 ==")
+	await _test_level_flow_regression()
+	print("== 18. 机关：按钮 / 电线 / 门 ==")
+	await _test_mechanisms()
 	print("---- 共 %d 项检查，失败 %d 项 ----" % [_checks, _fails])
 	quit(1 if _fails > 0 else 0)
 
 
 func _test_level_data() -> void:
-	_check(LevelsScript.LIST.size() == 9, "应有 9 关")
+	_check(LevelsScript.LIST.size() == 11, "应有 11 关")
 	_check(SOLUTIONS.size() == LevelsScript.LIST.size(), "参考解法数量应与关卡数一致")
-	_check(LevelsScript.LIST[0]["name"] == "初来乍到" and LevelsScript.LIST[1]["name"] == "双箱并进" and LevelsScript.LIST[2]["name"] == "绕到身后", "前三关是基础教学：初来乍到、双箱并进、绕到身后")
-	_check(LevelsScript.LIST[3]["name"] == "物归原位", "第 4 关是“物归原位”")
+	_check(LevelsScript.LIST[0]["name"] == "上右下左" and LevelsScript.LIST[1]["name"] == "以下犯上" and LevelsScript.LIST[2]["name"] == "一推到底", "前三关是基础教学：上右下左、以下犯上、一推到底")
+	_check(LevelsScript.LIST[3]["name"] == "无解谜题", "第 4 关是“无解谜题”")
 	_check(LevelsScript.LIST[4]["name"] == "因果效应" and LevelsScript.LIST[5]["name"] == "不早不晚", "第 5、6 关：因果效应、不早不晚")
 	_check(LevelsScript.LIST[6]["name"] == "有去无回", "第 7 关是“有去无回”")
-	_check(LevelsScript.LIST[7]["name"] == "对顶角", "第 8 关是“对顶角”")
-	_check(LevelsScript.LIST[8]["name"] == "同步执行", "第 9 关（最终关）是“同步执行”")
+	_check(LevelsScript.LIST[7]["name"] == "脉冲星阵", "第 8 关是“脉冲星阵”")
+	_check(LevelsScript.LIST[8]["name"] == "同步执行", "第 9 关是“同步执行”")
+	_check(LevelsScript.LIST[9]["name"] == "按钮与门", "第 10 关是“按钮与门”")
+	_check(LevelsScript.LIST[10]["name"] == "似曾相识", "第 11 关是“似曾相识”")
 	for i in LevelsScript.LIST.size():
 		var rows: Array = LevelsScript.LIST[i]["rows"]
 		var doors: Array = LevelsScript.LIST[i].get("doors", [])
+		var wires: Array = LevelsScript.LIST[i].get("wires", [])
+		var buttons: Array = LevelsScript.LIST[i].get("buttons", [])
+		var gates: Array = LevelsScript.LIST[i].get("gates", [])
 		var s: Sokoban = SokobanScript.new()
-		s.load_level(rows, doors)
+		s.load_level(rows, doors, wires, buttons, gates)
 		var tag := "L%d(%s)" % [i + 1, LevelsScript.LIST[i]["name"]]
 		_check(s.width > 0 and s.height == rows.size(), tag + " 尺寸解析")
 		_check(s.box_count() >= 1, tag + " 至少一个箱子")
@@ -154,7 +177,8 @@ func _test_level_data() -> void:
 		for g in s.goals.keys():
 			_check(not s.is_wall(g), tag + " 目标点不在墙里")
 		for pg in s.player_goals.keys():
-			_check(not s.is_wall(pg) and s.box_index_at(pg) == -1, tag + " 玩家终点是空地")
+			# 玩家终点是地毯类：上面可以是空地、玩家起点（e），也可以是箱子（b）
+			_check(not s.is_wall(pg), tag + " 玩家终点不在墙里")
 	# 第 7 关：11×5，玩家在左侧 (1,2)，两扇朝右的单向门把中行隔成三段，箱子夹在门与柱子之间
 	var l7: Array = LevelsScript.LIST[6]["rows"]
 	_check(l7.size() == 5 and String(l7[0]).length() == 11, "第 7 关是 11 列 × 5 行盘面")
@@ -179,6 +203,26 @@ func _test_level_data() -> void:
 	_check(l9s.box_count() == 4 and l9s.goal_count() == 4, "第 9 关：四只箱子、四个箱子终点")
 	_check(l9s.doors.size() == 8, "第 9 关：八扇朝内的单向门")
 	_check(l9s.player == Vector2i(3, 1) and l9s.is_player_goal(Vector2i(3, 5)), "第 9 关：玩家在顶部中间 (3,1)，玩家终点 E 在底部中间 (3,5)")
+	# 第 10、11 关：同一个 9×5 盘面与按钮 / 电线 / 门机关，只有 (3,2) 的箱子 *(10) 与空地(11) 不同
+	for li in [9, 10]:
+		var lv: Dictionary = LevelsScript.LIST[li]
+		var tag := "第 %d 关" % (li + 1)
+		var lr: Array = lv["rows"]
+		_check(lr.size() == 5 and String(lr[0]).length() == 9, tag + "是 9 列 × 5 行盘面")
+		var ls: Sokoban = SokobanScript.new()
+		ls.load_level(lr, lv.get("doors", []), lv["wires"], lv["buttons"], lv["gates"])
+		_check(ls.buttons.size() == 1 and ls.buttons.has(Vector2i(2, 2)), tag + "：按钮在 (2,2)")
+		_check(ls.gates.size() == 2 and ls.gates.has(Vector2i(5, 1)) and ls.gates.has(Vector2i(5, 3)), tag + "：门在 (5,1) 与 (5,3)")
+		_check(ls.wires.size() == 8, tag + "：8 根单位电线")
+		_check(ls.player == Vector2i(2, 2) and ls.is_player_goal(Vector2i(7, 3)), tag + "：玩家起点 (2,2) 正踩按钮，玩家终点 E 在 (7,3)")
+		_check(ls.box_count() == ls.goal_count() and ls.boxes.has(Vector2i(6, 1)) and ls.goals.has(Vector2i(7, 1)), tag + "：箱子 (6,1)、箱子终点 (7,1)")
+		if li == 9:
+			_check(ls.box_count() == 2 and ls.boxes.has(Vector2i(3, 2)) and ls.is_goal(Vector2i(3, 2)), tag + "：(3,2) 是压在箱子终点上的箱子（共 2 箱 2 终点）")
+		else:
+			_check(ls.box_count() == 1 and ls.box_index_at(Vector2i(3, 2)) == -1, tag + "：(3,2) 是空地（只有 1 箱 1 终点）")
+		_check(bool(ls.button_down.get(Vector2i(2, 2), false)), tag + "：开局玩家站在按钮上，按钮被踩下")
+		_check(bool(ls.gate_open.get(Vector2i(5, 1), false)) and bool(ls.gate_open.get(Vector2i(5, 3), false)), tag + "：两扇门都通过电线连到按钮，开局打开")
+		_check(ls.supply_path(Vector2i(5, 1)).size() == 7 and ls.supply_path(Vector2i(5, 3)).size() == 7, tag + "：两扇门到按钮的供电路径各经过 7 个格点")
 
 
 func _test_solutions() -> void:
@@ -245,6 +289,13 @@ func _test_rules() -> void:
 	_check(s.box_index_at(Vector2i(2, 1)) != -1 and s.is_goal(Vector2i(2, 1)), "* 解析为箱子且在目标点")
 	_check(s.box_count() == 1 and s.goal_count() == 2, "* 与 + 的计数")
 	_check(s.is_player_goal(Vector2i(3, 1)) and s.player_goal_count() == 1 and not s.is_goal(Vector2i(3, 1)), "E 解析为玩家终点（不是箱子终点）")
+	# 地毯 + 物品叠放：e 玩家起点在玩家终点上，b 箱子在玩家终点上
+	s.load_level(["#####", "#e  #", "# b #", "#  E#", "#####"])
+	_check(s.player == Vector2i(1, 1) and s.is_player_goal(Vector2i(1, 1)), "e 解析为玩家起点站在玩家终点上")
+	_check(s.box_index_at(Vector2i(2, 2)) != -1 and s.is_player_goal(Vector2i(2, 2)) and s.player_goal_count() == 3, "b 解析为箱子压在玩家终点上")
+	# 门（阻挡实体）只能放在空地板格上：压在箱子 / 玩家 / 终点上的门载入时被忽略
+	s.load_level(["#######", "#@$ . #", "#  E  #", "#######"], [], [], [], [[1, 1], [2, 1], [3, 1], [4, 1], [5, 1]])
+	_check(s.gates.size() == 2 and s.gates.has(Vector2i(3, 1)) and s.gates.has(Vector2i(5, 1)), "门压在玩家 / 箱子 / 终点上会被忽略，只保留空地板上的门")
 
 	# 普通行走不推箱
 	s.load_level(["#####", "#@  #", "#####"])
@@ -289,17 +340,17 @@ func _test_undo() -> void:
 
 	# 通关后撤销
 	s.load_level(LevelsScript.LIST[0]["rows"])
-	var res2: Dictionary = s.try_move(Sokoban.RIGHT)
+	var res2: Dictionary = s.try_move(Sokoban.UP)
 	_check(res2["moved"] and res2["pushed"] and not res2["won"] and not s.won, "L1 只把箱子推上箱子终点（人还没到玩家终点）不算通关")
-	_check(s.try_move(Sokoban.UP)["moved"] and s.try_move(Sokoban.RIGHT)["moved"], "L1 绕向玩家终点途中两步合法")
-	var res3: Dictionary = s.try_move(Sokoban.RIGHT)
-	_check(res3["won"] and s.won, "L1 走到玩家终点才通关")
+	_check(s.try_move(Sokoban.RIGHT)["moved"] and s.try_move(Sokoban.DOWN)["moved"], "L1 继续推箱两步合法")
+	var res3: Dictionary = s.try_move(Sokoban.LEFT)
+	_check(res3["won"] and s.won, "L1 走回玩家终点才通关")
 	_check(s.undo(), "通关后可撤销")
 	_check(not s.won, "撤销后回到未通关状态")
-	_check(s.moves == 3 and s.pushes == 1 and s.player == Vector2i(4, 1), "撤销一步后计数与站位还原（步数 3，站在玩家终点前一格）")
+	_check(s.moves == 3 and s.pushes == 3 and s.player == Vector2i(3, 3), "撤销一步后计数与站位还原（步数 3、推 3 次，站在玩家终点前一格 (3,3)）")
 	_check(s.undo() and s.undo() and s.undo(), "继续撤销回起点")
 	_check(s.moves == 0 and s.pushes == 0, "撤销后计数清零")
-	_check(s.box_index_at(Vector2i(3, 2)) != -1 and s.player == Vector2i(2, 2), "撤销后箱子与玩家归位")
+	_check(s.box_index_at(Vector2i(3, 2)) != -1 and s.player == Vector2i(2, 3), "撤销后箱子与玩家归位")
 
 
 func _test_restart() -> void:
@@ -340,24 +391,27 @@ func _test_scene() -> void:
 	await process_frame
 	_check(main._level_index == 0, "初始为第 1 关")
 	_check(main._moves_value.text == "0" and main._pushes_value.text == "0", "初始统计显示 0")
+	_check(not main._moves_pill.visible and not main._pushes_pill.visible, "正常模式不显示步数 / 推箱统计胶囊")
 	_check(main._undo_btn.disabled, "无历史时撤销按钮禁用")
 
-	# 推一步：箱子到箱子终点，但玩家还没到玩家终点 → 不算通关
-	main._do_move(Sokoban.RIGHT)
+	# 推一步（上）：(2,2) 的箱子被推进箱子终点 (2,1)，但玩家还没到玩家终点 → 不算通关
+	main._do_move(Sokoban.UP)
 	await create_timer(0.25).timeout
 	_check(not main._sok.won and not main._cleared[0], "场景内只把箱子推上箱子终点不算通关")
 	_check(main._moves_value.text == "1" and main._pushes_value.text == "1", "HUD 步数/推数刷新")
+	_check(not main._pushes_pill.visible, "正常模式走完一步仍不显示推箱统计胶囊")
 	_check(main._overlay_mode == "", "未通关不弹胜利面板")
 
-	# 绕到玩家终点：上、右、右
-	main._do_move(Sokoban.UP)
-	await create_timer(0.2).timeout
+	# 上右下左：右推、下推，最后向左走回开局的玩家终点 E (2,3)
 	main._do_move(Sokoban.RIGHT)
 	await create_timer(0.2).timeout
-	main._do_move(Sokoban.RIGHT)
+	main._do_move(Sokoban.DOWN)
+	await create_timer(0.2).timeout
+	main._do_move(Sokoban.LEFT)
 	await create_timer(0.25).timeout
 	_check(main._sok.won and main._sok.is_player_goal(main._sok.player), "箱子到位且玩家走到玩家终点：场景内通关")
-	_check(main._moves_value.text == "4" and main._pushes_value.text == "1", "HUD 步数/推数刷新为 4 / 1")
+	_check(main._moves_value.text == "4" and main._pushes_value.text == "3", "HUD 步数/推数刷新为 4 / 3")
+	_check(not main._pushes_pill.visible, "通关后正常模式也不显示推箱统计胶囊")
 	_check(main._cleared[0] and main._best_moves[0] == 4, "进度记录已通关与最佳步数")
 
 	# 等待胜利浮层
@@ -375,11 +429,11 @@ func _test_scene() -> void:
 	main._on_undo()
 	await process_frame
 	_check(main._overlay_mode == "", "撤销后关闭胜利面板")
-	_check(not main._sok.won and main._sok.moves == 3 and main._sok.player == Vector2i(4, 1), "撤销一步：回到玩家终点前一格 (4,1)，未通关")
+	_check(not main._sok.won and main._sok.moves == 3 and main._sok.player == Vector2i(3, 3), "撤销一步：回到玩家终点前一格 (3,3)，未通关")
 	_check(main._moves_value.text == "3", "撤销一步后 HUD 显示 3")
 
 	# 重新通关 → 下一关
-	main._do_move(Sokoban.RIGHT)
+	main._do_move(Sokoban.LEFT)
 	await create_timer(1.1).timeout
 	_check(main._overlay_mode == "win", "再次通关弹层")
 	main._on_win_primary()
@@ -405,12 +459,12 @@ func _test_scene() -> void:
 	await process_frame
 	await process_frame
 	_check(main._overlay_mode == "select" and main._select_panel.visible, "打开选关面板")
-	_check(main._level_grid.get_child_count() == 9, "选关面板有 9 个关卡按钮")
+	_check(main._level_grid.get_child_count() == 11, "选关面板有 11 个关卡按钮")
 	main._on_level_selected(2)
 	await process_frame
 	await process_frame
-	_check(main._level_index == 2 and main._overlay_mode == "", "选关跳到第 3 关“绕到身后”并关闭面板")
-	_check(main._level_label.text.find("绕到身后") != -1, "关卡标题刷新")
+	_check(main._level_index == 2 and main._overlay_mode == "", "选关跳到第 3 关“一推到底”并关闭面板")
+	_check(main._level_label.text.find("一推到底") != -1, "关卡标题刷新")
 	_check(main._ts >= 20.0, "棋盘尺寸已计算")
 
 	# Esc 关闭浮层
@@ -427,14 +481,8 @@ func _test_scene() -> void:
 func _test_box_anim_reset() -> void:
 	# 回归：推完一个箱子后再空走，不能把上一下被推的箱子当成“正在被推”而去插值
 	const NO_CELL := Vector2i(-999, -999)
-	var main: Node = load("res://scenes/main.tscn").instantiate()
-	root.add_child(main)
-	await process_frame
-	main._on_level_selected(0)
-	await process_frame
-	await process_frame
-
-	# 第 1 关：向右推箱，(3,2) -> (4,2)
+	# 固定测试地图（旧版第 1 关盘面）：向右推箱，(3,2) -> (4,2)
+	var main: Node = await _spawn_custom(LEGACY_L1_ROWS)
 	main._do_move(Sokoban.RIGHT)
 	_check(main._anim_active and main._anim_box_to == Vector2i(4, 2), "推箱时动画终点为箱子新位置")
 	await create_timer(0.25).timeout
@@ -632,7 +680,7 @@ func _spawn_custom(rows: Array) -> Node:
 func _walk(main: Node, dirs: Array) -> void:
 	for d in dirs:
 		main._do_move(d)
-		# 等这一步的回放演完（玩家走完 → 停顿 GHOST_DELAY → 循环旧我跟步），再走下一步
+		# 等这一步的回放演完（玩家走完 → 停顿 GHOST_DELAY → 旧我跟步），再走下一步
 		var guard := 0
 		while main._anim_active and guard < 3000:
 			await process_frame
@@ -646,8 +694,8 @@ func _test_time_flow() -> void:
 		DirAccess.remove_absolute(save_abs)
 
 	# =====================================================================
-	# 1) 正常移动必定写入历史；Tab 后 E/Q 只挪回溯光标（预览）；Enter 确认回溯
-	#    → 旧路线打结成循环旧我（环长 = 旧路线步数），B 每走一步它跟一步
+	# 1) 正常移动必定写入历史与路径日志 _log；Tab 后 E/Q 只挪回溯光标（预览）；Enter 确认回溯
+	#    → 被跳过的那段路留下 1 号旧我：它落后 lag 步沿 _log 重走；走到回溯点时复刻回溯、再分出一个副本
 	# =====================================================================
 	var main: Node = await _spawn_custom(TIMEFLOW_TEST_ROWS)
 	await _walk(main, [Sokoban.UP, Sokoban.LEFT, Sokoban.DOWN, Sokoban.DOWN, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.UP])
@@ -655,13 +703,16 @@ func _test_time_flow() -> void:
 	_check(main._history.nodes.size() == 11 and main._history.current == 10 and main._history.depth_of(10) == 10, "正常移动每步都写入历史：10 步 = 11 个节点")
 	_check(main._history.path_to(10) == ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as Array[int]), "A 的时间线是从根到第 10 步的 11 个节点")
 	_check(main._history.nodes[4]["player"] == Vector2i(1, 3), "A 第 4 步站在 (1,3)")
+	_check(main._log == ([Vector2i(2, 2), Vector2i(2, 1), Vector2i(1, 1), Vector2i(1, 2), Vector2i(1, 3), Vector2i(1, 4), Vector2i(2, 4), Vector2i(3, 4), Vector2i(4, 4), Vector2i(5, 4), Vector2i(5, 3)] as Array[Vector2i]), "A 的路径日志 _log = 开局站位 + 10 步落点")
+	_check(int(main._history.nodes[4]["log_idx"]) == 4 and int(main._history.nodes[10]["log_idx"]) == 10, "历史节点的 log_idx 对应 _log 下标")
 	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "A 走 10 步没有碰箱子")
-	_check(main._remnants.is_empty() and main._remnant_counter == 0, "没有回溯过就没有循环旧我")
+	_check(main._remnants.is_empty() and main._remnant_counter == 0 and main._rewind_events.is_empty(), "没有回溯过就没有旧我、没有回溯事件")
 
 	main._on_tab_pressed()
 	await process_frame
 	_check(main._view == 1 and main._scrub_idx == 10 and main._time_path.size() == 11, "Tab 进入时间模式，光标停在现在（第 10 步）")
-	_check(main._moves_title.text == "回溯" and main._moves_value.text == "11/11" and main._pushes_title.text == "循环" and main._pushes_value.text == "0", "时间模式 HUD 显示回溯 11/11、循环 0")
+	_check(main._moves_title.text == "回溯" and main._moves_value.text == "11/11" and main._pushes_title.text == "旧我" and main._pushes_value.text == "0", "时间模式 HUD 显示回溯 11/11、旧我 0")
+	_check(main._moves_pill.visible and main._pushes_pill.visible, "时间模式两个胶囊都显示（回溯 / 旧我）")
 	_check(not main._preview_active(), "光标在现在时不是预览")
 	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "第 2 关：进入时间模式不弹教学悬浮窗")
 	_check(main._remnants.is_empty() and main._history.nodes.size() == 11, "进入时间模式不产生任何旧我或节点")
@@ -775,105 +826,105 @@ func _test_time_flow() -> void:
 	await process_frame
 	_check(main._scrub_idx == 4 and main._preview_node()["player"] == Vector2i(1, 3), "再按 Q 回到第 4 步")
 
-	# Enter 确认回溯到第 4 步 → B 从第 4 步分叉，旧路线第 5~10 步打结成 1 号循环旧我
+	# Enter 确认回溯到第 4 步 → B 从第 4 步分叉；1 号旧我落后 6 步，从第 4 步的 (1,3) 出发重走第 5~10 步
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
 	_check(main._view == 0, "确认回溯后回到普通盘面")
-	_check(main._remnants.size() == 1 and main._remnant_counter == 1, "确认回溯：新增恰好 1 个循环旧我 #1")
+	_check(main._remnants.size() == 1 and main._remnant_counter == 1, "确认回溯：当场生成恰好 1 个旧我 #1")
 	var ga: Dictionary = main._remnants[0]
-	_check(int(ga["num"]) == 1 and int(ga["len"]) == 6 and int(ga["idx"]) == 0 and int(ga["rewinds"]) == 0, "1 号旧我环长 6、起点在分叉点、还没回溯过")
-	_check(ga["cells"] == ([Vector2i(1, 3), Vector2i(1, 4), Vector2i(2, 4), Vector2i(3, 4), Vector2i(4, 4), Vector2i(5, 4), Vector2i(5, 3)] as Array[Vector2i]), "1 号旧我的环 = 第 4 步 + 旧路线第 5~10 步")
-	_check(main._remnant_cell(ga) == Vector2i(1, 3), "1 号旧我站在环的起点 (1,3)")
+	_check(int(ga["num"]) == 1 and int(ga["lag"]) == 6 and int(ga["start"]) == 4 and ga.size() == 3, "1 号旧我只存 num=1 / lag=6 / start=4（位置由 _log 推出）")
+	_check(main._remnant_log_idx(ga) == 4 and main._remnant_cell(ga) == Vector2i(1, 3), "1 号旧我此刻站在 _log[4] = (1,3)")
+	_check(main._rewind_events.size() == 1 and int(main._rewind_events[0]["t"]) == 10 and int(main._rewind_events[0]["x"]) == 4, "记下回溯事件：回溯点 _log[10]、目标 _log[4]")
+	_check(main._log.size() == 11, "回溯不改写 _log（只增不减，仍是 11 项）")
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 4 and main._sok.pushes == 0, "回溯完成：玩家操控的角色留在原地 (5,3)，步数回到第 4 步的 4")
 	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "回溯后的盘面是第 4 步的箱子分布")
 	_check(main._history.nodes[11]["player"] == Vector2i(5, 3) and main._history.nodes[11]["boxes"] == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "分叉节点记的是“留在原地的你 + 第 4 步的箱子”")
+	_check(int(main._history.nodes[11]["log_idx"]) == 10, "分叉节点的 log_idx = 回溯点 _log[10]")
 	_check(main._history.nodes.size() == 12 and main._history.current == 11, "历史树新增 1 个分叉节点（共 12 个节点）")
 	_check(int(main._history.nodes[11]["parent"]) == 4 and main._history.nodes[11]["kind"] == "jump", "B 的分叉节点挂在第 4 步下")
 	_check(main._history.nodes[4]["children"] == ([11] as Array[int]), "第 4 步下的旧分支被摘下，只剩 B 的新分支")
 	_check(main._history.path_to(11) == ([0, 1, 2, 3, 4, 11] as Array[int]), "B 的时间线是 A 的前 4 步 + 分叉点")
 	_check(main._history.nodes[5]["parent"] == 4 and main._history.nodes.size() == 12, "A 的旧节点仍保留在历史树里")
 	_check(main._moves_title.text == "步数" and main._moves_value.text == "4", "回溯后 HUD 显示步数 4")
-	_check(main._toast_text.find("循环旧我") != -1 and main._toast_text.find("6 步一循环") != -1 and main._toast_text.find("留在原地") != -1, "提示已回溯、你留在原地并生成 6 步一循环的旧我")
+	_check(main._toast_text.find("留在原地") != -1 and main._toast_text.find("1 号旧我从那时出发") != -1 and main._toast_text.find("落后你 6 步") != -1 and main._toast_text.find("走到回溯点时会再分出一个副本") != -1, "提示已回溯、你留在原地，并说明 1 号旧我落后 6 步重走、到回溯点再分出一个副本")
 	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "第 2 关：回溯后不弹教学悬浮窗")
 	_check(main._can_undo() and not main._undo_btn.disabled, "回溯后撤销依然可用（撤销按钮不禁用）")
 
-	# B 自由移动：每走一步 1 号旧我跟一步；6 步后走完旧路线，瞬间回到第 4 步（第 1 次回溯）
-	var bdirs: Array = [Sokoban.UP, Sokoban.UP, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.DOWN, Sokoban.DOWN]
-	var gcells: Array = [Vector2i(1, 4), Vector2i(2, 4), Vector2i(3, 4), Vector2i(4, 4), Vector2i(5, 4), Vector2i(1, 3)]
-	var bcells: Array = [Vector2i(5, 2), Vector2i(5, 1), Vector2i(6, 1), Vector2i(6, 2), Vector2i(6, 3), Vector2i(6, 4)]
+	# B 走 6 步：1 号旧我沿 _log[5..10] 跟 6 步；第 6 步落脚在回溯点（_log 下标 10 = 事件 t）→ 复刻回溯、分叉出 2 号
+	var bdirs: Array = [Sokoban.RIGHT, Sokoban.UP, Sokoban.UP, Sokoban.LEFT, Sokoban.LEFT, Sokoban.LEFT]
+	var gcells: Array = [Vector2i(1, 4), Vector2i(2, 4), Vector2i(3, 4), Vector2i(4, 4), Vector2i(5, 4), Vector2i(5, 3)]
+	var bcells: Array = [Vector2i(6, 3), Vector2i(6, 2), Vector2i(6, 1), Vector2i(5, 1), Vector2i(4, 1), Vector2i(3, 1)]
 	for k in 6:
 		await _walk(main, [bdirs[k]])
-		_check(int(ga["idx"]) == (k + 1) % 6 and main._remnant_cell(ga) == gcells[k], "B 第 %d 步：1 号旧我跟到 %s" % [k + 1, str(gcells[k])])
-		_check(main._sok.player == bcells[k], "B 第 %d 步：当前自己自由走到目标格" % (k + 1))
+		var gk: Dictionary = main._remnants[0]
+		_check(main._remnant_log_idx(gk) == 5 + k and main._remnant_cell(gk) == gcells[k], "B 第 %d 步：1 号旧我跟到 _log[%d] = %s" % [k + 1, 5 + k, str(gcells[k])])
+		_check(main._sok.player == bcells[k], "B 第 %d 步：当前自己走到目标格" % (k + 1))
+		if k < 5:
+			_check(main._remnants.size() == 1, "B 第 %d 步：还没到回溯点，旧我数量仍为 1" % (k + 1))
 	_check(main._sok.moves == 10, "B 走 6 步后步数 4+6=10")
-	_check(int(ga["idx"]) == 0 and int(ga["rewinds"]) == 1 and main._remnant_cell(ga) == Vector2i(1, 3), "6 步后旧我走完旧路线并瞬间回到第 4 步（第 1 次回溯）")
+	_check(main._remnants.size() == 2 and main._remnant_counter == 2, "第 6 步旧我落脚在回溯点 _log[10] → 复刻回溯，生出 2 号旧我")
+	var gb0: Dictionary = main._remnants[1]
+	_check(int(gb0["num"]) == 2 and int(gb0["lag"]) == 12 and int(gb0["start"]) == 4, "2 号旧我：从目标 _log[4] 出发，落后 12 步")
+	_check(main._remnant_cell(ga) == Vector2i(5, 3) and main._remnant_cell(gb0) == Vector2i(1, 3), "分叉后：1 号停在回溯点 (5,3) 沿新路继续走，2 号从原点 (1,3) 重新出发（不是 1 号瞬移回起点）")
 	_check(main._history.nodes.size() == 18 and main._history.path_to(17) == ([0, 1, 2, 3, 4, 11, 12, 13, 14, 15, 16, 17] as Array[int]), "B 的 6 步都记在 B 的分支下（共 18 个节点）")
 	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "B 走 6 步没有碰箱子")
-	# 回溯后撤销依然可用：按下就把上一步（连同循环旧我的一步）原样退回
-	_check(main._can_undo() and not main._undo_btn.disabled, "有循环旧我后撤销按钮依然可用")
+	_check(main._fork_fx.size() == 1 and main._fork_fx[0]["cell"] == Vector2i(1, 3) and float(main._fork_fx[0]["t"]) >= 0.0, "分叉时生成落点 (1,3) 处的扩散光环特效，回放到位后已点燃")
+	# 再走一步：1 号沿我的新路走（_log[11]），2 号沿旧路走（_log[5]）
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 11, "B 再走一步到 (2,1)，步数 11")
+	_check(main._remnant_cell(ga) == Vector2i(6, 3) and main._remnant_cell(gb0) == Vector2i(1, 4), "分叉后各走各的：1 号跟到 (6,3)（我的新路），2 号跟到 (1,4)（旧路）")
+	_check(main._remnants.size() == 2, "这一步没有新分叉")
+	# 撤销这一步：两个旧我连同分叉一起退回上一步的原样
 	main._on_undo()
 	await process_frame
-	_check(main._sok.player == Vector2i(6, 3) and main._sok.moves == 9, "撤销一步：B 退回第 5 步 (6,3)，步数 9")
-	ga = main._remnants[0]
-	_check(int(ga["idx"]) == 5 and main._remnant_cell(ga) == Vector2i(5, 4) and int(ga["rewinds"]) == 0, "撤销一步：1 号旧我也退回上一步 (5,4)")
-	_check(main._history.nodes.size() == 17 and main._history.current == 16, "撤销一步：B 的时间线指针退到第 16 个节点")
-	_check(main._toast_text.find("不能撤销") == -1, "撤销不再被拒绝")
-	# 重新走回第 6 步（同一方向新建/复用节点），状态与撤销前一致
-	await _walk(main, [Sokoban.DOWN])
-	ga = main._remnants[0]
-	_check(main._sok.player == Vector2i(6, 4) and main._sok.moves == 10, "重新走回第 6 步 (6,4)，步数 10")
-	_check(int(ga["idx"]) == 0 and main._remnant_cell(ga) == Vector2i(1, 3) and int(ga["rewinds"]) == 1, "重新走回第 6 步：旧我再次走满环回到起点 (1,3)")
-	_check(main._history.nodes.size() == 18 and main._history.current == 17, "重新走回后历史节点数与指针恢复（共 18 个节点）")
+	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 10, "撤销一步：B 退回 (3,1)，步数 10")
+	_check(main._remnants.size() == 2 and main._remnant_cell(main._remnants[0]) == Vector2i(5, 3) and main._remnant_cell(main._remnants[1]) == Vector2i(1, 3), "撤销一步：分叉出的 2 号旧我也一并撤回，两个旧我退回上一步位置")
+	_check(main._log.size() == 17 and main._history.nodes.size() == 18 and main._history.current == 17, "撤销一步：_log 与历史指针同步退回")
+	_check(main._fork_fx.is_empty(), "撤销一步：分叉特效一并清空")
+	# 重走一步，状态与撤销前一致
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 11, "重走一步回到 (2,1)，步数 11")
+	_check(main._remnants.size() == 2 and main._remnant_cell(main._remnants[0]) == Vector2i(6, 3) and main._remnant_cell(main._remnants[1]) == Vector2i(1, 4), "重走一步：旧我位置与撤销前一致")
+	_check(main._history.nodes.size() == 19 and main._history.current == 18, "重走一步生成新节点（共 19 个节点，指针 18）")
 
-	# ---------- 两次回溯：再走两步后跳回 B 的第 4 步，出现 2 号旧我；两个旧我同时跟步 ----------
-	await _walk(main, [Sokoban.LEFT, Sokoban.LEFT])
-	_check(main._sok.player == Vector2i(4, 4) and main._sok.moves == 12, "准备：B 再走 2 步到 (4,4)，步数 12")
-	_check(int(ga["idx"]) == 2 and main._remnant_cell(ga) == Vector2i(2, 4), "再走 2 步：1 号旧我跟到 (2,4)")
-	_check(main._history.nodes.size() == 20 and main._history.current == 19, "历史树共 20 个节点")
+	# ---------- 再走两步后第二次回溯：回溯到 B 的第 2 步，新增 3 号旧我；所有旧我位置由 _log 重算 ----------
+	await _walk(main, [Sokoban.LEFT, Sokoban.DOWN])
+	_check(main._sok.player == Vector2i(1, 2) and main._sok.moves == 13, "B 再走 2 步到 (1,2)，步数 13")
+	_check(main._remnant_cell(main._remnants[0]) == Vector2i(6, 1) and main._remnant_cell(main._remnants[1]) == Vector2i(3, 4), "旧我跟到 _log[13]=(6,1)、_log[7]=(3,4)")
+	_check(main._history.nodes.size() == 21 and main._history.current == 20, "历史树共 21 个节点，指针指向第 20 个")
 	main._on_tab_pressed()
 	await process_frame
-	for i in 4:
+	for i in 7:
 		main._handle_time_key(_key(KEY_Q))
 		await process_frame
-	_check(main._scrub_idx == 9 and main._preview_node()["player"] == Vector2i(6, 2) and main._time_path.size() == 14, "光标退回 B 的第 4 步 (6,2)（路径共 14 个节点，光标第 10 个）")
-	_check(main._sok.player == Vector2i(4, 4) and main._sok.moves == 12, "第二次回溯预览时 B 也仍留在原地 (4,4)")
+	_check(main._scrub_idx == 7 and main._preview_node()["player"] == Vector2i(6, 2) and int(main._preview_node()["log_idx"]) == 12 and main._time_path.size() == 15, "光标退回 B 第 2 步 (6,2)（路径 15 个节点，光标第 8 个，log_idx=12）")
+	_check(main._sok.player == Vector2i(1, 2) and main._sok.moves == 13, "第二次回溯预览时 B 也仍留在原地 (1,2)")
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
-	_check(main._remnants.size() == 2 and main._remnant_counter == 2, "第二次确认回溯：新增 2 号旧我，1 号旧我保留")
-	var gb: Dictionary = main._remnants[1]
-	_check(int(gb["num"]) == 2 and int(gb["len"]) == 4 and int(gb["idx"]) == 0 and int(gb["rewinds"]) == 0, "2 号旧我环长 4（B 从第 4 步到第 8 步）")
-	_check(gb["cells"] == ([Vector2i(6, 2), Vector2i(6, 3), Vector2i(6, 4), Vector2i(5, 4), Vector2i(4, 4)] as Array[Vector2i]), "2 号旧我的环 = B 第 4 步 (6,2) + 之后 4 个站位")
-	_check(main._sok.player == Vector2i(4, 4) and main._sok.moves == 8, "第二次回溯完成：B 仍留在原地 (4,4)，步数回到 8")
-	_check(main._history.nodes[20]["player"] == Vector2i(4, 4), "2 号分叉节点记的是留在原地的 B")
-	_check(main._history.nodes.size() == 21 and main._history.path_to(20) == ([0, 1, 2, 3, 4, 11, 12, 13, 14, 15, 20] as Array[int]), "分叉节点 20 挂在 B 第 4 步（节点 15）下")
-	_check(main._history.nodes[15]["children"] == ([20] as Array[int]), "B 第 4 步下的旧分支同样被摘下")
-	# 回溯会让已有旧我也回到它们当时所在的位置：1 号旧我诞生于第 4 步（depth 4），
-	# 回溯到 B 第 4 步（depth 9）时它已经走了 9-4-1=4 步，回退到 idx=4（(4,4)），折返次数也归零。
-	_check(int(ga["idx"]) == 4 and main._remnant_cell(ga) == Vector2i(4, 4) and int(ga["rewinds"]) == 0, "回溯让已有旧我也回退到当时位置")
-	# B 走一步：两个旧我同时各走一步；1 号旧我跟进 (5,4) 时把站在那里的 B 向右推到 (6,4)
+	_check(main._remnants.size() == 3 and main._remnant_counter == 3, "第二次确认回溯：新增 3 号旧我，前两个旧我保留")
+	var gb: Dictionary = main._remnants[2]
+	_check(int(gb["num"]) == 3 and int(gb["lag"]) == 7 and int(gb["start"]) == 12, "3 号旧我：从第 2 步的 _log[12] 出发，落后 19-12=7 步")
+	_check(main._rewind_events.size() == 2 and int(main._rewind_events[1]["t"]) == 19 and int(main._rewind_events[1]["x"]) == 12, "第 2 次回溯事件：回溯点 _log[19]、目标 _log[12]")
+	_check(main._remnant_cell(gb) == Vector2i(6, 2), "3 号旧我站在 (6,2)")
+	_check(main._sok.player == Vector2i(1, 2) and main._sok.moves == 6, "第二次回溯完成：B 仍留在原地 (1,2)，步数回到 6")
+	_check(main._history.nodes[21]["player"] == Vector2i(1, 2) and int(main._history.nodes[21]["log_idx"]) == 19, "3 号分叉节点记的是留在原地的 B，log_idx=19")
+	_check(main._history.nodes.size() == 22 and main._history.path_to(21) == ([0, 1, 2, 3, 4, 11, 12, 13, 21] as Array[int]), "分叉节点 21 挂在 B 第 2 步（节点 13）下")
+	_check(main._history.nodes[13]["children"] == ([21] as Array[int]), "B 第 2 步下的旧分支同样被摘下")
+	# 回溯后所有旧我位置都由 _log[cur - lag] 重算：等价于“退回到那一刻它们各自在哪”
+	_check(main._remnant_log_idx(main._remnants[0]) == 13 and main._remnant_cell(main._remnants[0]) == Vector2i(6, 1), "回溯到第 6 步：1 号旧我位置重算为 _log[19-6]=_log[13]=(6,1)")
+	_check(main._remnant_log_idx(main._remnants[1]) == 7 and main._remnant_cell(main._remnants[1]) == Vector2i(3, 4), "回溯到第 6 步：2 号旧我位置重算为 _log[19-12]=_log[7]=(3,4)")
+	# B 走一步：三个旧我各自沿 _log 前进一步
 	await _walk(main, [Sokoban.RIGHT])
-	_check(main._sok.player == Vector2i(6, 4) and main._sok.moves == 9, "B 走一步被 1 号旧我推到 (6,4)，步数 9")
-	_check(int(ga["idx"]) == 5 and main._remnant_cell(ga) == Vector2i(5, 4), "1 号旧我跟到 (5,4)")
-	_check(int(gb["idx"]) == 1 and main._remnant_cell(gb) == Vector2i(6, 3), "2 号旧我跟到 (6,3)")
-	await _walk(main, [Sokoban.UP])
-	_check(main._sok.player == Vector2i(6, 3) and main._sok.moves == 10, "B 再走一步到 (6,3)，步数 10")
-	_check(int(ga["idx"]) == 0 and main._remnant_cell(ga) == Vector2i(1, 3) and int(ga["rewinds"]) == 1, "1 号旧我走满环回到起点 (1,3)")
-	_check(int(gb["idx"]) == 2 and main._remnant_cell(gb) == Vector2i(6, 4), "2 号旧我跟到 (6,4)")
-	# B 往下一步
-	await _walk(main, [Sokoban.DOWN])
-	_check(main._sok.player == Vector2i(6, 4) and main._sok.moves == 11, "B 走一步到 (6,4)，步数 11")
-	_check(int(ga["idx"]) == 1 and main._remnant_cell(ga) == Vector2i(1, 4), "1 号旧我跟到 (1,4)")
-	_check(int(gb["idx"]) == 3 and main._remnant_cell(gb) == Vector2i(5, 4), "2 号旧我跟到 (5,4)")
-	# B 再走一步：2 号旧我走满环长回到起点
-	await _walk(main, [Sokoban.UP])
-	_check(main._sok.player == Vector2i(6, 3) and main._sok.moves == 12, "B 再走一步到 (6,3)")
-	_check(int(ga["idx"]) == 2 and main._remnant_cell(ga) == Vector2i(2, 4), "1 号旧我跟到 (2,4)")
-	_check(int(gb["idx"]) == 0 and main._remnant_cell(gb) == Vector2i(6, 2) and int(gb["rewinds"]) == 1, "2 号旧我第 4 步回到起点 (6,2)（第 1 次回溯）")
-	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "箱子仍未被碰到")
+	_check(main._sok.player == Vector2i(2, 2) and main._sok.moves == 7, "B 走到 (2,2)，步数 7")
+	_check(main._remnant_cell(main._remnants[0]) == Vector2i(5, 1) and main._remnant_log_idx(main._remnants[0]) == 14, "1 号旧我跟到 _log[14]=(5,1)")
+	_check(main._remnant_cell(main._remnants[1]) == Vector2i(4, 4) and main._remnant_log_idx(main._remnants[1]) == 8, "2 号旧我跟到 _log[8]=(4,4)")
+	_check(main._remnant_cell(main._remnants[2]) == Vector2i(6, 1) and main._remnant_log_idx(main._remnants[2]) == 13, "3 号旧我跟到 _log[13]=(6,1)")
+	_check(main._remnants.size() == 3, "这一步没有新分叉")
 	# 重来：全部清空
 	main._on_restart()
 	await process_frame
-	_check(main._remnants.is_empty() and main._remnant_counter == 0, "重来清空所有循环旧我")
+	_check(main._remnants.is_empty() and main._remnant_counter == 0 and main._rewind_events.is_empty() and main._fork_fx.is_empty(), "重来清空所有旧我、回溯事件与分叉特效")
+	_check(main._log == ([Vector2i(2, 2)] as Array[Vector2i]), "重来后 _log 只剩开局站位")
 	_check(main._history.nodes.size() == 1 and main._history.current == 0, "重来清空历史树")
 	_check(main._sok.moves == 0 and main._sok.player == Vector2i(2, 2), "重来后棋盘复位")
 	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "重来后不弹浮层")
@@ -881,12 +932,13 @@ func _test_time_flow() -> void:
 	await process_frame
 
 	# =====================================================================
-	# 2) 循环旧我推动当前的自己；被推后的站位计为历史节点（不连续也可成环）
+	# 2) 旧我推动当前的自己（被推后 _log 回写最终站位）；到回溯点分叉；回溯让所有旧我位置重算
 	# =====================================================================
-	main = await _spawn_main(0)
+	main = await _spawn_custom(LEGACY_L1_ROWS)
 	await _walk(main, [Sokoban.LEFT, Sokoban.UP, Sokoban.RIGHT])
-	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 3, "准备：第 1 关 A 走 L-U-R 到 (2,1)")
+	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 3, "准备：测试地图 A 走 L-U-R 到 (2,1)")
 	_check(main._history.nodes[1]["player"] == Vector2i(1, 2) and main._history.nodes[3]["player"] == Vector2i(2, 1), "准备：第 1 步 (1,2)、第 3 步 (2,1)")
+	_check(main._log == ([Vector2i(2, 2), Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1)] as Array[Vector2i]), "准备：_log = (2,2)→(1,2)→(1,1)→(2,1)")
 	main._on_tab_pressed()
 	await process_frame
 	main._handle_time_key(_key(KEY_Q))
@@ -899,96 +951,106 @@ func _test_time_flow() -> void:
 	await process_frame
 	_check(main._remnants.size() == 1 and main._sok.player == Vector2i(2, 1) and main._sok.moves == 1, "回溯到第 1 步：B 留在原地 (2,1)，步数 1")
 	var gp: Dictionary = main._remnants[0]
-	_check(gp["cells"] == ([Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1)] as Array[Vector2i]) and int(gp["len"]) == 2, "推动测试：旧我环为 (1,2)→(1,1)→(2,1)，环长 2")
+	_check(int(gp["num"]) == 1 and int(gp["lag"]) == 2 and int(gp["start"]) == 1, "推动测试：1 号旧我落后 2 步、从 _log[1] 出发")
 	_check(main._remnant_cell(gp) == Vector2i(1, 2), "推动测试：1 号旧我从第 1 步的 (1,2) 出发")
+	_check(main._rewind_events.size() == 1 and int(main._rewind_events[0]["t"]) == 3 and int(main._rewind_events[0]["x"]) == 1, "推动测试：回溯事件 = 回溯点 _log[3]、目标 _log[1]")
 	await _walk(main, [Sokoban.DOWN])
-	_check(main._sok.player == Vector2i(2, 2) and main._sok.moves == 2 and int(gp["idx"]) == 1 and main._remnant_cell(gp) == Vector2i(1, 1), "推动测试：B 走到 (2,2)；旧我跟到 (1,1)")
+	_check(main._sok.player == Vector2i(2, 2) and main._sok.moves == 2 and main._remnant_log_idx(gp) == 2 and main._remnant_cell(gp) == Vector2i(1, 1), "推动测试：B 走到 (2,2)；旧我跟到 _log[2]=(1,1)")
 	await _walk(main, [Sokoban.UP])
 	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 3, "推动测试：B 回到 (2,1) 时被旧我向右推到 (3,1)")
-	_check(int(gp["idx"]) == 0 and main._remnant_cell(gp) == Vector2i(1, 2) and int(gp["rewinds"]) == 1, "推动测试：旧我走到尽头后回到 (1,2)（第 1 次回溯）")
+	_check(main._remnant_cell(gp) == Vector2i(2, 1) and main._remnant_log_idx(gp) == 3, "推动测试：旧我落到回溯点 _log[3]=(2,1)")
+	_check(main._log == ([Vector2i(2, 2), Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1), Vector2i(2, 2), Vector2i(3, 1)] as Array[Vector2i]), "推动测试：_log 第 6 项回写为被推后的最终站位 (3,1)")
+	_check(main._remnants.size() == 2 and main._remnant_counter == 2, "推动测试：落脚在回溯点 _log[3] → 立刻分叉出 2 号旧我")
+	var gp2: Dictionary = main._remnants[1]
+	_check(int(gp2["num"]) == 2 and int(gp2["lag"]) == 4 and int(gp2["start"]) == 1 and main._remnant_cell(gp2) == Vector2i(1, 2), "推动测试：2 号旧我从 _log[1]=(1,2) 出发，落后 4 步")
 	_check(main._sok.boxes == ([Vector2i(3, 2)] as Array[Vector2i]) and not main._sok.won, "推动测试：箱子没被碰到、未通关")
 	_check(main._history.nodes[5]["player"] == Vector2i(2, 2) and main._history.nodes[6]["player"] == Vector2i(3, 1), "推动测试：历史节点记录的是旧我推完后的最终站位")
 	_check(main._can_undo() and not main._undo_btn.disabled, "推动测试：旧我推动后撤销仍可用")
 	main._on_undo()
 	await process_frame
 	_check(main._sok.player == Vector2i(2, 2) and main._sok.moves == 2, "推动测试：撤销后退回被推之前 (2,2)，步数 2")
-	_check(main._remnants.size() == 1 and int(main._remnants[0]["idx"]) == 1 and main._remnant_cell(main._remnants[0]) == Vector2i(1, 1) and int(main._remnants[0]["rewinds"]) == 0, "推动测试：撤销后 1 号旧我退回上一步 (1,1)，回溯次数归零")
-	_check(main._history.nodes.size() == 6 and main._history.current == 5, "推动测试：撤销后历史指针退回第 5 个节点")
+	_check(main._remnants.size() == 1 and main._remnant_log_idx(main._remnants[0]) == 2 and main._remnant_cell(main._remnants[0]) == Vector2i(1, 1), "推动测试：撤销后 1 号旧我退回 _log[2]=(1,1)，分叉出的 2 号一并撤回")
+	_check(main._history.nodes.size() == 6 and main._history.current == 5 and main._log.size() == 5, "推动测试：撤销后历史退回 6 个节点、指针指向第 5 个、_log 回到 5 项")
 	_check(not main._sok.can_undo(), "推动测试：撤销后玩家自身的撤销栈已清空（主场景撤销栈接管）")
-	# 再走回来：同方向重走，旧我再次把自己推到 (3,1)
+	# 再走回来：重走，旧我再次把 B 推到 (3,1) 并再次分叉
 	await _walk(main, [Sokoban.UP])
 	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 3, "推动测试：重走后再次被旧我推到 (3,1)")
-	_check(main._history.nodes.size() == 7 and main._history.current == 6 and main._history.nodes[6]["player"] == Vector2i(3, 1), "推动测试：重走后生成第 7 个节点，记的是被推后的站位")
-	gp = main._remnants[0]
-	_check(int(gp["idx"]) == 0 and main._remnant_cell(gp) == Vector2i(1, 2) and int(gp["rewinds"]) == 1, "推动测试：重走后 1 号旧我再次走满环回到起点 (1,2)")
+	_check(main._history.nodes.size() == 7 and main._history.current == 6 and main._history.nodes[6]["player"] == Vector2i(3, 1), "推动测试：重走后复用被撤销的节点（共 7 个节点，记的是被推后的站位）")
+	_check(main._remnants.size() == 2 and main._remnant_counter == 2 and main._remnant_cell(main._remnants[0]) == Vector2i(2, 1) and main._remnant_cell(main._remnants[1]) == Vector2i(1, 2), "推动测试：重走后 1 号落在回溯点 (2,1)、2 号在 (1,2)")
 
-	# 回溯到被推之前：被推后不连续的站位也能正常成环（不相邻的步按“瞬移落点”处理）
+	# 回溯到被推之前（B 第 1 步，_log[4]=(2,2)）：3 号旧我从 (2,2) 出发、只落后 1 步
 	main._on_tab_pressed()
 	await process_frame
 	main._handle_time_key(_key(KEY_Q))
 	await process_frame
-	_check(main._scrub_idx == 3 and main._preview_node()["player"] == Vector2i(2, 2), "推动测试：光标停在被推前一步 (2,2)")
+	_check(main._scrub_idx == 3 and main._time_path.size() == 5 and main._preview_node()["player"] == Vector2i(2, 2) and int(main._preview_node()["log_idx"]) == 4, "推动测试：光标停在 B 第 1 步 (2,2)（时间线 5 个节点：0,1,4,5,6）")
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
-	_check(main._remnants.size() == 2 and main._remnant_counter == 2, "推动测试：再回溯得到 2 号旧我")
-	var gp2: Dictionary = main._remnants[1]
-	_check(gp2["cells"] == ([Vector2i(2, 2), Vector2i(3, 1)] as Array[Vector2i]) and int(gp2["len"]) == 1, "推动测试：2 号旧我的环是 (2,2)⇄(3,1)（不相邻，按瞬移落点处理）")
+	_check(main._remnants.size() == 3 and main._remnant_counter == 3, "推动测试：再回溯得到 3 号旧我")
+	var gp3: Dictionary = main._remnants[2]
+	_check(int(gp3["num"]) == 3 and int(gp3["lag"]) == 1 and int(gp3["start"]) == 4 and main._remnant_cell(gp3) == Vector2i(2, 2), "推动测试：3 号旧我从 _log[4]=(2,2) 出发，落后 1 步")
 	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 2, "推动测试：B 仍留在原地 (3,1)，步数 2")
-	# 第二次回溯后：1 号旧我也回退到它当时的位置（depth 3 时它走了 3-1-1=1 步，回退到 idx=1 (1,1)）
-	_check(int(gp["idx"]) == 1 and main._remnant_cell(gp) == Vector2i(1, 1) and int(gp["rewinds"]) == 0, "推动测试：回溯让 1 号旧我回退到 (1,1)")
+	_check(main._remnant_cell(gp) == Vector2i(2, 1) and main._remnant_cell(gp2) == Vector2i(1, 2), "推动测试：回溯让 1 号重算到 _log[3]=(2,1)、2 号到 _log[1]=(1,2)")
 	await _walk(main, [Sokoban.LEFT])
-	_check(main._sok.player == Vector2i(4, 1) and main._sok.moves == 3, "推动测试：B 走一步被 2 号旧我推到 (4,1)")
-	_check(int(gp["idx"]) == 0 and main._remnant_cell(gp) == Vector2i(1, 2) and int(gp["rewinds"]) == 1, "推动测试：1 号旧我走满环回到 (1,2)")
-	_check(int(gp2["idx"]) == 0 and main._remnant_cell(gp2) == Vector2i(2, 2) and int(gp2["rewinds"]) == 1, "推动测试：2 号旧我环长 1，走一步就到尽头并回到 (2,2)")
+	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 3, "推动测试：B 向左走到 (2,1)，步数 3")
+	_check(main._remnant_cell(main._remnants[0]) == Vector2i(2, 2), "推动测试：1 号旧我跟到 _log[4]=(2,2)")
+	_check(main._remnant_cell(main._remnants[1]) == Vector2i(1, 1), "推动测试：2 号旧我跟到 _log[2]=(1,1)")
+	_check(main._remnant_cell(main._remnants[2]) == Vector2i(3, 1), "推动测试：3 号旧我跟到 _log[5]=(3,1)（不相邻的斜向跳动直接落到落点）")
+	_check(main._remnants.size() == 4 and main._remnant_counter == 4, "推动测试：3 号落脚在回溯点 _log[5]=(3,1) → 立刻分叉出 4 号")
+	var gp4: Dictionary = main._remnants[3]
+	_check(int(gp4["num"]) == 4 and int(gp4["lag"]) == 2 and int(gp4["start"]) == 4 and main._remnant_cell(gp4) == Vector2i(2, 2), "推动测试：4 号旧我从目标 _log[4]=(2,2) 出发，落后 2 步")
+	_check(main._history.nodes.size() == 9 and main._history.nodes[main._history.current]["player"] == Vector2i(2, 1), "推动测试：历史照常记下这一步的最终站位 (2,1)（新分叉节点 7 之后是移动节点 8）")
+	_check(main._log.size() == 7, "推动测试：_log 增至 7 项")
 	main.queue_free()
 	await process_frame
 
 	# =====================================================================
-	# 3) 循环旧我把箱子顶到墙上 → 箱子爆炸
+	# 3) 旧我把箱子顶到墙上 → 箱子爆炸；分叉 + 强制推动链（回溯到第 0 步，旧我沿 _log 重走 A 的推箱路线）
 	# =====================================================================
 	main = await _spawn_custom(TIMEFLOW_TEST_ROWS)
-	# A 走 7 步：U R R D R R U → 第 5 步在 (5,2)，第 6 步 (6,2)，第 7 步 (6,1)
-	await _walk(main, [Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.UP])
-	_check(main._sok.player == Vector2i(6, 1) and main._sok.moves == 7 and main._sok.pushes == 0, "准备：测试地图 A 走 7 步到 (6,1)")
-	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "准备：两个箱子原位不动")
+	await _walk(main, [Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT])
+	_check(main._sok.player == Vector2i(5, 2) and main._sok.moves == 3 and main._sok.pushes == 3 and main._sok.boxes == ([Vector2i(6, 2), Vector2i(3, 3)] as Array[Vector2i]), "准备：A 把上方箱子一路推到贴墙的 (6,2)")
 	main._on_tab_pressed()
 	await process_frame
-	main._handle_time_key(_key(KEY_Q))
-	await process_frame
-	main._handle_time_key(_key(KEY_Q))
-	await process_frame
-	_check(main._scrub_idx == 5 and main._preview_node()["player"] == Vector2i(5, 2), "爆炸测试：光标停在 A 第 5 步 (5,2)")
+	for i in 3:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	_check(main._scrub_idx == 0 and main._preview_node()["player"] == Vector2i(2, 2), "爆炸测试：光标退到第 0 步")
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
+	_check(main._remnants.size() == 1 and main._sok.moves == 0 and main._sok.pushes == 0, "爆炸测试：回溯到第 0 步，步数/推数归 0")
 	var ge: Dictionary = main._remnants[0]
-	_check(main._remnants.size() == 1 and ge["cells"] == ([Vector2i(5, 2), Vector2i(6, 2), Vector2i(6, 1)] as Array[Vector2i]) and int(ge["len"]) == 2, "爆炸测试：旧我环为 (5,2)→(6,2)→(6,1)，环长 2")
-	_check(main._sok.player == Vector2i(6, 1) and main._sok.moves == 5, "爆炸测试：回溯到第 5 步，B 留在原地 (6,1)，步数 5")
-	_check(main._remnant_cell(ge) == Vector2i(5, 2) and main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：旧我从 (5,2) 出发，箱子回到第 5 步的分布")
-	await _walk(main, [Sokoban.LEFT, Sokoban.LEFT, Sokoban.LEFT, Sokoban.LEFT, Sokoban.DOWN])
-	_check(main._sok.player == Vector2i(2, 2) and main._sok.moves == 10, "爆炸测试：B 绕到箱子左侧 (2,2)，步数 10")
-	_check(int(ge["idx"]) == 1 and main._remnant_cell(ge) == Vector2i(6, 2) and int(ge["rewinds"]) == 2, "爆炸测试：旧我此时在 (6,2)，回溯过 2 次")
+	_check(int(ge["lag"]) == 3 and int(ge["start"]) == 0 and main._remnant_cell(ge) == Vector2i(2, 2), "爆炸测试：1 号旧我落后 3 步，从开局 (2,2) 出发")
+	_check(main._sok.player == Vector2i(5, 2) and main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：世界回到开局箱子分布，B 留在原地 (5,2)")
+	# B 走到 (6,2)（此刻那里没有箱子）→ 之后让旧我在这一步落脚前把箱子推过来，再由旧我顶到墙上
 	await _walk(main, [Sokoban.RIGHT])
-	_check(main._sok.player == Vector2i(3, 2) and main._sok.moves == 11 and main._sok.boxes == ([Vector2i(4, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：B 推第一步，箱子 (3,2)→(4,2)")
-	await _walk(main, [Sokoban.RIGHT])
-	_check(main._sok.player == Vector2i(4, 2) and main._sok.moves == 12 and main._sok.boxes == ([Vector2i(5, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：B 推第二步，箱子 (4,2)→(5,2)")
-	await _walk(main, [Sokoban.RIGHT])
-	_check(main._sok.moves == 13 and main._sok.boxes == ([Vector2i(6, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：B 推第三步，箱子到贴墙的 (6,2)")
-	_check(main._sok.player == Vector2i(4, 2), "爆炸测试：旧我回溯到 (5,2) 时把站在 (5,2) 的 B 向左推到 (4,2)")
-	_check(int(ge["idx"]) == 0 and main._remnant_cell(ge) == Vector2i(5, 2) and int(ge["rewinds"]) == 4, "爆炸测试：旧我回到环起点 (5,2)，回溯 4 次")
+	_check(main._sok.player == Vector2i(6, 2) and main._sok.boxes == ([Vector2i(4, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：B 走到 (6,2)；1 号旧我把箱子 (3,2)→(4,2)")
+	_check(main._remnant_cell(ge) == Vector2i(3, 2) and main._remnant_log_idx(ge) == 1, "爆炸测试：旧我落在 _log[1]=(3,2)")
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.player == Vector2i(6, 2) and main._sok.boxes == ([Vector2i(5, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：旧我把箱子推到 (5,2)，顺手把站在 (5,2) 的 B 顶到 (6,2)")
+	_check(main._log[5] == Vector2i(6, 2) and main._remnant_cell(ge) == Vector2i(4, 2), "爆炸测试：_log[5] 回写为被推后的站位 (6,2)；旧我到 (4,2)")
+	_check(main._remnants.size() == 1 and main._sok.moves == 2, "爆炸测试：还没到回溯点，旧我仍只有 1 个")
+	await _walk(main, [Sokoban.UP])
+	_check(main._sok.player == Vector2i(6, 1) and main._sok.moves == 3 and main._sok.boxes == ([Vector2i(6, 2), Vector2i(3, 3)] as Array[Vector2i]), "爆炸测试：B 上走到 (6,1)；旧我把箱子推到 (6,2)")
+	_check(main._remnants.size() == 2 and main._remnant_counter == 2, "爆炸测试：旧我落脚在回溯点 _log[3] → 分叉出 2 号旧我")
+	var ge2: Dictionary = main._remnants[1]
+	_check(int(ge2["lag"]) == 6 and int(ge2["start"]) == 0 and main._remnant_cell(ge2) == Vector2i(2, 2), "爆炸测试：2 号旧我落后 6 步，从开局 (2,2) 出发")
 	await _walk(main, [Sokoban.LEFT])
 	# 箱子爆炸当什么都没发生：那只箱子从盘面消失，玩家照常自由移动，不判负、不重开。
-	_check(main._sok.moves == 14 and main._sok.player == Vector2i(3, 2), "爆炸测试：箱子被顶到墙爆炸后，玩家照常走完这步到 (3,2)，步数 14 不清零")
+	_check(main._sok.moves == 4 and main._sok.player == Vector2i(5, 1), "爆炸测试：旧我把 (6,2) 的箱子顶到墙上爆炸，玩家照常走完这步到 (5,1)，步数 4 不清零")
 	_check(main._sok.boxes == ([Vector2i(3, 3)] as Array[Vector2i]) and main._sok.box_count() == 1, "爆炸测试：被顶到墙的箱子爆炸消失，只剩一只箱子 (3,3)")
 	_check(not main._sok.won, "爆炸测试：箱子数少于终点数但不再判负，玩家仍可继续")
+	_check(main._remnant_cell(ge) == Vector2i(6, 2) and main._remnant_cell(ge2) == Vector2i(3, 2), "爆炸测试：1 号旧我走到 (6,2)（就是这一步把箱子顶爆的），2 号跟到 (3,2)")
+	_check(main._toast_text.find("箱子爆炸") != -1 and main._toast_text.find("过去的自己") != -1, "爆炸测试：提示过去的自己把箱子顶到了墙上：箱子爆炸")
 	main.queue_free()
 	await process_frame
 
 	# =====================================================================
-	# 4) 循环旧我把当前的自己顶到墙上 → 挤爆：不重开、不弹窗，玩家定住（死亡），只能 Z 撤回或 R 重开
+	# 4) 旧我把当前的自己顶到墙上 → 挤爆：不重开、不弹窗，玩家定住（死亡），只能 Z 撤回或 R 重开
 	# =====================================================================
-	main = await _spawn_main(0)
+	main = await _spawn_custom(LEGACY_L1_ROWS)
 	await _walk(main, [Sokoban.LEFT, Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT])
-	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 4, "准备：第 1 关 A 走 L-U-R-R 到 (3,1)")
+	_check(main._sok.player == Vector2i(3, 1) and main._sok.moves == 4, "准备：测试地图 A 走 L-U-R-R 到 (3,1)")
 	main._on_tab_pressed()
 	await process_frame
 	for i in 4:
@@ -1000,16 +1062,16 @@ func _test_time_flow() -> void:
 	await process_frame
 	_check(main._remnants.size() == 1 and main._sok.player == Vector2i(3, 1) and main._sok.moves == 0, "挤爆测试：回溯到第 0 步，世界回到开局，B 留在原地 (3,1)，步数归 0")
 	var gc: Dictionary = main._remnants[0]
-	_check(gc["cells"] == ([Vector2i(2, 2), Vector2i(1, 2), Vector2i(1, 1), Vector2i(2, 1), Vector2i(3, 1)] as Array[Vector2i]) and int(gc["len"]) == 4, "挤爆测试：旧我环为开局 4 步路线，环长 4")
+	_check(int(gc["lag"]) == 4 and int(gc["start"]) == 0, "挤爆测试：1 号旧我落后 4 步，从开局 _log[0] 出发")
 	_check(main._remnant_cell(gc) == Vector2i(2, 2) and main._sok.boxes == ([Vector2i(3, 2)] as Array[Vector2i]), "挤爆测试：旧我从开局位置 (2,2) 出发，箱子是开局分布")
 	await _walk(main, [Sokoban.LEFT])
-	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 1 and int(gc["idx"]) == 1 and main._remnant_cell(gc) == Vector2i(1, 2), "挤爆测试：B 走到 (2,1)，旧我跟到 (1,2)")
+	_check(main._sok.player == Vector2i(2, 1) and main._sok.moves == 1 and main._remnant_log_idx(gc) == 1 and main._remnant_cell(gc) == Vector2i(1, 2), "挤爆测试：B 走到 (2,1)，旧我跟到 _log[1]=(1,2)")
 	await _walk(main, [Sokoban.LEFT])
 	_check(main._view == 0, "挤爆测试：触发后不在时间模式")
 	_check(main._dead == true, "挤爆测试：玩家被顶到墙上后进入死亡状态（不自动重开）")
 	_check(main._sok.player == Vector2i(1, 1) and main._sok.boxes == ([Vector2i(3, 2)] as Array[Vector2i]), "挤爆测试：玩家停在挤爆处 (1,1)，箱子不变")
 	_check(main._sok.moves == 2, "挤爆测试：步数不清零（moves 仍为 2）")
-	_check(main._toast_text.find("挤爆") != -1, "挤爆测试：提示被循环旧我挤爆，可按 Z 撤回或 R 重开")
+	_check(main._toast_text.find("挤爆") != -1 and main._toast_text.find("按 Z 撤回") != -1, "挤爆测试：提示被旧我挤爆，可按 Z 撤回或 R 重开")
 	_check(main._overlay_mode == "" and main._moves_title.text == "步数", "挤爆测试：没有弹出浮层，HUD 仍是普通模式")
 	# 死亡状态：方向键无效，玩家动不了
 	await _walk(main, [Sokoban.RIGHT])
@@ -1018,6 +1080,7 @@ func _test_time_flow() -> void:
 	main._handle_key(_key(KEY_Z))
 	await process_frame
 	_check(main._dead == false and main._sok.player == Vector2i(2, 1) and main._sok.moves == 1, "挤爆测试：按 Z 撤回后解除死亡，玩家回到挤爆前的 (2,1)，步数 1")
+	_check(main._remnants.size() == 1 and main._remnant_cell(main._remnants[0]) == Vector2i(1, 2), "挤爆测试：撤回后旧我也退回 (1,2)")
 	main.queue_free()
 	await process_frame
 
@@ -1039,15 +1102,14 @@ func _test_time_flow() -> void:
 	# 在这一步按 Enter：确认回溯 → 脚下的箱子照常保留，人直接站在箱子上，旧我从第 0 步出发
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
-	_check(main._view == 0 and main._remnants.size() == 1 and main._remnant_counter == 1, "站箱子测试：确认回溯成功，回到普通模式并生成 1 号循环旧我")
+	_check(main._view == 0 and main._remnants.size() == 1 and main._remnant_counter == 1, "站箱子测试：确认回溯成功，回到普通模式并生成 1 号旧我")
 	_check(main._sok.player == Vector2i(3, 2) and main._sok.moves == 0 and main._sok.pushes == 0, "站箱子测试：玩家留在原地 (3,2)，步数与推箱数回到第 0 步")
 	_check(main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]) and main._sok.box_count() == 2 and main._sok.box_index_at(Vector2i(3, 2)) != -1, "站箱子测试：脚下那只箱子没有消失、也没有被挤开，两只箱子都在原位")
 	_check(main._sok.is_player_on_box(), "站箱子测试：玩家正站在箱子上")
 	_check(main._blasts.is_empty(), "站箱子测试：不播放爆炸特效")
 	var gc5: Dictionary = main._remnants[0]
-	_check(gc5["cells"] == ([Vector2i(2, 2), Vector2i(3, 2), Vector2i(4, 2), Vector2i(3, 2)] as Array[Vector2i]) and int(gc5["len"]) == 3, "站箱子测试：旧我环为开局 3 步路线，环长 3")
-	_check(main._remnant_cell(gc5) == Vector2i(2, 2), "站箱子测试：旧我从开局位置 (2,2) 出发")
-	_check(main._toast_text.find("站在了脚下的箱子上") != -1 and main._toast_text.find("第 0 步") != -1, "站箱子测试：提示你留在原地、站在了脚下的箱子上")
+	_check(int(gc5["lag"]) == 3 and int(gc5["start"]) == 0 and main._remnant_cell(gc5) == Vector2i(2, 2), "站箱子测试：1 号旧我落后 3 步，从开局位置 (2,2) 出发")
+	_check(main._toast_text.find("站在了脚下的箱子上") != -1 and main._toast_text.find("第 0 步") != -1 and main._toast_text.find("落后你 3 步") != -1, "站箱子测试：提示你留在原地、站在了脚下的箱子上，并说明旧我落后 3 步")
 	_check(main._toast_text.find("挤爆") == -1, "站箱子测试：不再提示挤爆")
 	_check(not main._sok.won and main._overlay_mode == "", "站箱子测试：站上箱子不算通关，不弹胜利面板")
 	_check(main._history.nodes.size() == 5 and main._history.current == 4, "站箱子测试：历史树在第 0 步下挂出新分叉（共 5 个节点）")
@@ -1061,7 +1123,7 @@ func _test_time_flow() -> void:
 	main._on_undo()
 	await process_frame
 	_check(main._sok.player == Vector2i(3, 2) and main._sok.moves == 3 and main._sok.pushes == 2 and main._sok.boxes == ([Vector2i(5, 2), Vector2i(3, 3)] as Array[Vector2i]) and not main._sok.is_player_on_box(), "站箱子测试：撤销回溯后回到原时间线，箱子回到 (5,2)，人不再站在箱子上")
-	_check(main._remnants.is_empty() and main._blasts.is_empty(), "站箱子测试：撤销后旧我清空、没有爆炸特效")
+	_check(main._remnants.is_empty() and main._blasts.is_empty() and main._rewind_events.is_empty() and main._log.size() == 4, "站箱子测试：撤销后旧我、回溯事件清空，_log 回到 4 项")
 	_check(main._history.nodes.size() == 4 and main._history.current == 3, "站箱子测试：撤销后历史树回到 A 的 4 个节点")
 	# 再回溯一次：这次选第 1 步（脚下没有箱子）→ 普通回溯，人站在空地上
 	main._on_tab_pressed()
@@ -1083,7 +1145,7 @@ func _test_time_flow() -> void:
 	_check(main._sok.boxes == ([Vector2i(4, 2), Vector2i(3, 3)] as Array[Vector2i]) and main._sok.box_index_at(Vector2i(3, 2)) == -1 and not main._sok.is_player_on_box(), "可停测试：回溯到第 1 步，箱子在 (4,2) 与 (3,3)，脚下没有箱子")
 	_check(main._blasts.is_empty(), "可停测试：没有压脚的箱子，不播放爆炸特效")
 	var go5: Dictionary = main._remnants[0]
-	_check(go5["cells"] == ([Vector2i(3, 2), Vector2i(4, 2), Vector2i(3, 2)] as Array[Vector2i]) and int(go5["len"]) == 2 and main._remnant_cell(go5) == Vector2i(3, 2), "可停测试：旧我环 = 第 1 步之后的 2 步路线 (3,2)→(4,2)→(3,2)")
+	_check(int(go5["num"]) == 1 and int(go5["lag"]) == 2 and int(go5["start"]) == 1 and main._remnant_cell(go5) == Vector2i(3, 2), "可停测试：1 号旧我落后 2 步，从第 1 步的 (3,2) 出发")
 	_check(main._toast_text.find("留在原地") != -1 and main._toast_text.find("挤爆") == -1, "可停测试：提示回溯完成且你留在原地")
 	_check(main._view == 0 and main._scrub_idx == 0, "可停测试：回溯完成后回到普通模式")
 	main.queue_free()
@@ -1110,13 +1172,14 @@ func _test_time_flow() -> void:
 	main._on_undo()
 	await process_frame
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 4, "撤销回溯测试：撤销 B 的一步，回到 (5,3) 步数 4")
-	_check(main._remnants.size() == 1 and main._remnant_cell(main._remnants[0]) == Vector2i(1, 3) and int(main._remnants[0]["idx"]) == 0, "撤销回溯测试：旧我也退回环起点 (1,3)")
-	_check(main._history.nodes.size() == 12 and main._history.current == 11, "撤销回溯测试：历史退回分叉节点 11")
+	_check(main._remnants.size() == 1 and main._remnant_cell(main._remnants[0]) == Vector2i(1, 3) and main._remnant_log_idx(main._remnants[0]) == 4, "撤销回溯测试：旧我也退回 _log[4]=(1,3)")
+	_check(main._history.nodes.size() == 12 and main._history.current == 11 and main._log.size() == 11, "撤销回溯测试：历史退回分叉节点 11，_log 回到 11 项")
 	# 再撤销一次：把回溯本身撤销掉，原时间线（A 的 10 步）完整恢复
 	main._on_undo()
 	await process_frame
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 10 and main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "撤销回溯测试：撤销回溯后回到 A 的第 10 步 (5,3)，步数 10")
-	_check(main._remnants.is_empty() and main._remnant_counter == 0, "撤销回溯测试：循环旧我全部撤销，编号计数归零")
+	_check(main._remnants.is_empty() and main._remnant_counter == 0 and main._rewind_events.is_empty() and main._fork_fx.is_empty(), "撤销回溯测试：旧我、回溯事件全部撤销，编号计数归零")
+	_check(main._log.size() == 11 and main._log[10] == Vector2i(5, 3), "撤销回溯测试：_log 恢复为 A 的 11 项")
 	_check(main._history.nodes.size() == 11 and main._history.current == 10, "撤销回溯测试：历史树回到 A 的 11 个节点，指针指向第 10 步")
 	_check(main._history.nodes[4]["children"] == ([5] as Array[int]) and main._history.path_to(10) == ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as Array[int]), "撤销回溯测试：第 4 步下的旧分支重新挂回，A 的时间线完整")
 	_check(main._toast_text.find("已撤销时间回溯") != -1, "撤销回溯测试：提示已撤销时间回溯")
@@ -1126,10 +1189,10 @@ func _test_time_flow() -> void:
 	main._on_undo()
 	await process_frame
 	_check(main._sok.player == Vector2i(5, 4) and main._sok.moves == 9 and main._sok.pushes == 0 and main._history.current == 9, "撤销回溯测试：再撤销一步回到 A 的第 9 步 (5,4)，步数 9")
-	_check(main._history.nodes.size() == 10, "撤销回溯测试：历史树快照随撤销退回 10 个节点")
+	_check(main._history.nodes.size() == 10 and main._log.size() == 10, "撤销回溯测试：历史树快照随撤销退回 10 个节点，_log 退回 10 项")
 	await _walk(main, [Sokoban.UP])
 	_check(main._sok.player == Vector2i(5, 3) and main._sok.moves == 10 and main._history.current == 10 and main._history.nodes.size() == 11, "撤销回溯测试：重走一步生成新节点回到第 10 步")
-	# 撤销回溯后可以再次回溯，编号重新从 1 开始，环长仍为 6
+	# 撤销回溯后可以再次回溯，编号重新从 1 开始，落后仍是 6 步
 	main._on_tab_pressed()
 	await process_frame
 	for i in 6:
@@ -1137,7 +1200,7 @@ func _test_time_flow() -> void:
 		await process_frame
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
-	_check(main._remnants.size() == 1 and int(main._remnants[0]["num"]) == 1 and int(main._remnants[0]["len"]) == 6, "撤销回溯测试：再次回溯得到新的 1 号旧我（环长 6）")
+	_check(main._remnants.size() == 1 and int(main._remnants[0]["num"]) == 1 and int(main._remnants[0]["lag"]) == 6, "撤销回溯测试：再次回溯得到新的 1 号旧我（落后 6 步）")
 	_check(main._sok.moves == 4 and main._sok.player == Vector2i(5, 3), "撤销回溯测试：再次回溯后 B 留在 (5,3)，步数回到 4")
 	main.queue_free()
 	await process_frame
@@ -1203,7 +1266,7 @@ func _test_tutorial_hints() -> void:
 	var main: Node = await _spawn_main(0)
 	_check(main._level_index == 0, "教学悬浮窗测试：从第 1 关开始")
 	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "第 1 关：不弹教学悬浮窗")
-	_check(main._level_label.text == "第 1 关 · 初来乍到", "关卡标题只写“第 1 关 · 名称”，不带 /6")
+	_check(main._level_label.text == "第 1 关 · 上右下左", "关卡标题只写“第 1 关 · 名称”，不带 /6")
 	for i in [1, 2]:
 		main._on_level_selected(i)
 		await process_frame
@@ -1218,10 +1281,10 @@ func _test_tutorial_hints() -> void:
 	_check(main._tutorial_body.text.find("Tab") != -1 and main._tutorial_body.text.find("回溯") != -1, "教学悬浮窗提示玩家可以按 Tab 回溯时间")
 	_check(main._tutorial_body.text.find("Q 向过去") != -1 and main._tutorial_body.text.find("E 向未来") != -1 and main._tutorial_body.text.find("Enter 或空格确认") != -1, "教学悬浮窗说明 Q 过去 / E 未来 / Enter 空格确认的操作")
 	_check(main._tutorial_body.text.find("所有物体会回到那一步") != -1 and main._tutorial_body.text.find("留在原地") != -1, "教学悬浮窗说明所有物体回到那一步、只有玩家留在原地")
-	_check(main._tutorial_body.text.find("记录") != -1 and main._tutorial_body.text.find("沿旧路跟一步") != -1, "教学悬浮窗说明走过的那段路变成记录、每走一步跟一步")
+	_check(main._tutorial_body.text.find("被跳过的那段路会留下一个旧我") != -1 and main._tutorial_body.text.find("落后你几步") != -1 and main._tutorial_body.text.find("复刻这次回溯") != -1 and main._tutorial_body.text.find("再生出一个新副本") != -1, "教学悬浮窗说明被跳过的那段路留下旧我、落后几步跟着你、走到回溯点会复刻回溯再生出一个新副本")
 	_check(main._tutorial_body.text.find("站在那只箱子上") != -1 and main._tutorial_body.text.find("压在你脚下") != -1 and main._tutorial_body.text.find("箱子留在原地") != -1, "教学悬浮窗说明回溯时若箱子压在脚下会站在箱子上（再走一步就下来，箱子留在原地）")
 	_check(main._tutorial_body.text.find("挤爆") == -1, "教学悬浮窗不再提挤爆箱子")
-	_check(main._level_label.text == "第 4 关 · 物归原位", "第 4 关：关卡标题只写第几关与关卡名")
+	_check(main._level_label.text == "第 4 关 · 无解谜题", "第 4 关：关卡标题只写第几关与关卡名")
 	# 教学窗打开时不能走动
 	main._input_dir(Sokoban.UP)
 	await process_frame
@@ -1306,11 +1369,11 @@ func _test_tutorial_hints() -> void:
 	_check(main._level_index == 6 and main._overlay_mode == "" and not main._tutorial_panel.visible, "第 7 关：不弹教学悬浮窗")
 	_check(main._level_label.text == "第 7 关 · 有去无回", "第 7 关：关卡标题只写第几关与关卡名")
 	_check(main._sok.doors.size() == 2 and main._sok.width == 11, "第 7 关：已加载带两扇单向门的 11 列盘面")
-	# 第 8 关（对顶角）不弹教学窗
+	# 第 8 关（脉冲星阵）不弹教学窗
 	main._on_level_selected(7)
 	await process_frame
-	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "第 8 关（对顶角）：不弹教学悬浮窗")
-	_check(main._level_label.text == "第 8 关 · 对顶角", "第 8 关：关卡标题只写第几关与关卡名")
+	_check(main._overlay_mode == "" and not main._tutorial_panel.visible, "第 8 关（脉冲星阵）：不弹教学悬浮窗")
+	_check(main._level_label.text == "第 8 关 · 脉冲星阵", "第 8 关：关卡标题只写第几关与关卡名")
 	_check(main._sok.doors.is_empty() and main._sok.width == 6, "第 8 关：已加载 6×6、无单向门的盘面")
 	# 第 9 关（同步执行，最终关）不弹教学窗
 	main._on_level_selected(8)
@@ -1394,7 +1457,7 @@ func _test_space_confirm() -> void:
 	_check(main._scrub_idx == 1, "按两次 E 光标退回第 1 步")
 	main._handle_time_key(_key(KEY_SPACE))
 	await process_frame
-	_check(main._view == 0 and main._remnants.size() == 1 and int(main._remnants[0]["len"]) == 2, "时间模式按空格确认回溯：生成 2 步环的 1 号旧我")
+	_check(main._view == 0 and main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 2 and main._remnant_cell(main._remnants[0]) == Vector2i(2, 1), "时间模式按空格确认回溯：生成落后 2 步、从 (2,1) 出发的 1 号旧我")
 	_check(main._sok.moves == 1 and main._sok.player == Vector2i(1, 2), "按空格确认回溯：步数回到第 1 步、玩家留在原地 (1,2)")
 	_check(main._history.nodes.size() == 5 and main._history.nodes[4]["kind"] == "jump" and int(main._history.nodes[4]["parent"]) == 1, "按空格确认回溯：历史树在第 1 步下挂出分叉节点")
 	# 撤销这次回溯依然可用
@@ -1428,7 +1491,7 @@ func _test_space_confirm() -> void:
 
 	# 4) 胜利面板：空格和 Enter 一样触发主按钮（下一关）
 	main = await _spawn_main(0)
-	for d in [Sokoban.RIGHT, Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT]:
+	for d in [Sokoban.UP, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.LEFT]:
 		main._do_move(d)
 		await _walk(main, [])
 	await create_timer(0.8).timeout
@@ -1607,7 +1670,7 @@ func _test_one_way_door() -> void:
 	_check(s.undo() and s.undo(), "撤销两步成功")
 	_check(s.boxes == ([Vector2i(2, 1)] as Array[Vector2i]) and s.player == Vector2i(1, 1) and s.moves == 0, "撤销后回到初始位置，门规则不影响撤销")
 
-	# 7) 循环旧我的强制推动：逆着门方向的边对旧我来说等同墙
+	# 7) 旧我的强制推动：逆着门方向的边对旧我来说等同墙
 	s.load_level([
 		"#######",
 		"#@$   #",
@@ -1729,11 +1792,11 @@ func _test_tree_view() -> void:
 	main._unhandled_input(release2)
 	_check(main._view == main.VIEW_TREE and main._scrub_idx == 1, "点击节点把光标快速选到该步（不自动跳转，留在树视图）")
 	_check(main._preview_active() and main._preview_node()["id"] == 1, "点击后盘面预览同步切换到那个时间点（预览指向被点节点）")
-	_check(main._remnants.size() == 0, "点击只是选光标，世界尚未回溯（无循环旧我）")
+	_check(main._remnants.size() == 0, "点击只是选光标，世界尚未回溯（无旧我）")
 	# Enter 确认后才真正跳转，并自动回主视角
 	main._handle_tree_key(_key(KEY_ENTER))
 	_check(main._view == main.VIEW_NORMAL, "点击选光标后按 Enter 确认，自动回主视角")
-	_check(main._remnants.size() == 1, "确认后生成 1 条循环旧我")
+	_check(main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 9 and main._remnant_cell(main._remnants[0]) == Vector2i(2, 1), "确认后生成 1 个旧我：落后 9 步，从第 1 步的 (2,1) 出发")
 	_check(main._sok.moves == 1, "世界回到第 1 步（moves=1）")
 	# 回溯后再次进入树视图：被放弃的旧分支（游离链）也要出现在树里
 	main._on_tab_pressed()
@@ -1787,4 +1850,421 @@ func _test_tree_view() -> void:
 	_check(tri_far_ok, "光标推进后：分支长度不够时三角形停在分支终点，够长时仍对应同深度节点")
 	main.queue_free()
 	await process_frame
+
+
+## 连续回溯两次（中间一步不走）：两次回溯点都是 _log[10]。之后 B 每走一步旧我就沿 _log 跟一步；
+## 旧我落脚在回溯点 _log[10] 时复刻两次回溯、各分出一个副本（同一步可分出多个），旧我越走越多（不设上限）。
+## 回溯预览里：旧我按出生时刻门控（start + lag 之前不存在）。
+func _test_ghost_birth_gate() -> void:
+	var main: Node = await _spawn_custom(TIMEFLOW_TEST_ROWS)
+	await _walk(main, [Sokoban.UP, Sokoban.LEFT, Sokoban.DOWN, Sokoban.DOWN, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.UP])
+	_check(main._sok.moves == 10 and main._sok.player == Vector2i(5, 3), "准备：A 走 10 步到 (5,3)")
+	# 第一次回溯：回到第 6 步（_log[6]=(2,4)）→ 1 号旧我：lag 4，从 _log[6] 出发
+	main._on_tab_pressed()
+	await process_frame
+	for i in 4:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	main._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main._remnants.size() == 1 and main._sok.moves == 6, "第一次回溯：世界回到第 6 步，生成 1 号旧我")
+	var g1: Dictionary = main._remnants[0]
+	_check(int(g1["lag"]) == 4 and int(g1["start"]) == 6 and main._remnant_cell(g1) == Vector2i(2, 4), "1 号旧我落后 4 步，此刻站在 _log[6]=(2,4)")
+	# 一步不走，立刻第二次回溯：回到第 3 步（_log[3]=(1,2)）→ 2 号旧我：lag 7，从 _log[3] 出发
+	main._on_tab_pressed()
+	await process_frame
+	for i in 4:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	_check(main._scrub_idx == 3 and main._preview_node()["player"] == Vector2i(1, 2) and int(main._preview_node()["log_idx"]) == 3, "第二次回溯光标退到第 3 步 (1,2)，log_idx=3")
+	_check(main._pushes_title.text == "旧我" and main._pushes_value.text == "0", "预览第 3 步时 HUD 旧我数 = 0（那时的旧我还没出生）")
+	main._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main._remnants.size() == 2 and main._remnant_counter == 2 and main._sok.moves == 3, "第二次回溯：世界回到第 3 步，新增 2 号旧我")
+	var g2: Dictionary = main._remnants[1]
+	_check(int(g2["num"]) == 2 and int(g2["lag"]) == 7 and int(g2["start"]) == 3 and main._remnant_cell(g2) == Vector2i(1, 2), "2 号旧我落后 7 步，此刻站在 _log[3]=(1,2)")
+	_check(main._remnant_cell(g1) == Vector2i(2, 4) and main._sok.player == Vector2i(5, 3), "1 号旧我仍在 (2,4)；B 留在原地 (5,3)")
+	_check(main._rewind_events.size() == 2 and int(main._rewind_events[0]["t"]) == 10 and int(main._rewind_events[1]["t"]) == 10 and int(main._rewind_events[0]["x"]) == 6 and int(main._rewind_events[1]["x"]) == 3, "两次回溯的回溯点都是 _log[10]，目标分别是 _log[6] 与 _log[3]")
+	_check(main._log.size() == 11, "两次回溯都不改写 _log")
+	# 出生门控（预览用）：两个旧我都在 _log[10] 那一刻出生
+	_check(main._alive_remnant_count(9) == 0 and main._alive_remnant_count(10) == 2, "出生门控：_log[9] 时 0 个旧我，_log[10] 时 2 个")
+	_check(main._remnant_idx_at(g1, 9) == -1 and main._remnant_idx_at(g1, 10) == 6 and main._remnant_idx_at(g2, 10) == 3, "出生门控：_remnant_idx_at 在出生前返回 -1，出生后为 at - lag")
+	main._on_tab_pressed()
+	await process_frame
+	_check(main._pushes_value.text == "2", "时间模式 HUD 旧我数 = 2")
+	main._handle_time_key(_key(KEY_Q))
+	await process_frame
+	_check(main._scrub_idx == 3 and main._pushes_value.text == "0", "光标退到第 3 步（log_idx=3）时 HUD 旧我数 = 0")
+	main._handle_time_key(_key(KEY_ESCAPE))
+	await process_frame
+	_check(main._view == 0, "Esc 退出时间模式，回到普通盘面")
+	# 往前走：B 从 (5,3) 走 U U L L L L D，共 7 步（cur 11..17）
+	await _walk(main, [Sokoban.UP])
+	_check(main._sok.moves == 4 and main._remnant_cell(g1) == Vector2i(3, 4) and main._remnant_cell(g2) == Vector2i(1, 3), "第 11 步：1 号跟到 _log[7]=(3,4)，2 号跟到 _log[4]=(1,3)")
+	_check(main._remnants.size() == 2, "第 11 步：还没到回溯点 _log[10]，不分叉")
+	await _walk(main, [Sokoban.UP])
+	_check(main._sok.moves == 5 and main._remnant_cell(g1) == Vector2i(4, 4) and main._remnant_cell(g2) == Vector2i(1, 4), "第 12 步：1 号跟到 _log[8]=(4,4)，2 号跟到 _log[5]=(1,4)")
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.moves == 6 and main._remnant_cell(g1) == Vector2i(5, 4) and main._remnant_cell(g2) == Vector2i(2, 4), "第 13 步：1 号跟到 _log[9]=(5,4)，2 号跟到 _log[6]=(2,4)")
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.moves == 7 and main._remnant_cell(g1) == Vector2i(5, 3), "第 14 步：1 号落脚在回溯点 _log[10]=(5,3)")
+	_check(main._remnants.size() == 4 and main._remnant_counter == 4, "第 14 步：1 号复刻在 _log[10] 发生的两次回溯 → 同一步分叉出 3 号、4 号旧我")
+	var g3: Dictionary = main._remnants[2]
+	var g4: Dictionary = main._remnants[3]
+	_check(int(g3["num"]) == 3 and int(g3["lag"]) == 8 and int(g3["start"]) == 6 and main._remnant_cell(g3) == Vector2i(2, 4), "3 号来自第 1 次回溯：从 _log[6]=(2,4) 出发，落后 14-6=8 步（落后得比 1 号更远）")
+	_check(int(g4["num"]) == 4 and int(g4["lag"]) == 11 and int(g4["start"]) == 3 and main._remnant_cell(g4) == Vector2i(1, 2), "4 号来自第 2 次回溯：从 _log[3]=(1,2) 出发，落后 14-3=11 步")
+	_check(main._alive_remnant_count(13) == 2 and main._alive_remnant_count(14) == 4, "出生门控：3、4 号都在 _log[14] 出生，_log[13] 时只有 2 个")
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.moves == 8 and main._remnant_cell(g1) == Vector2i(5, 2) and main._remnant_cell(g2) == Vector2i(4, 4) and main._remnant_cell(g3) == Vector2i(3, 4) and main._remnant_cell(g4) == Vector2i(1, 3), "第 15 步：1 号沿新路跟到 _log[11]=(5,2)，2 号到 _log[8]=(4,4)，3 号到 _log[7]=(3,4)，4 号到 _log[4]=(1,3)")
+	_check(main._remnants.size() == 4, "第 15 步：无新分叉")
+	await _walk(main, [Sokoban.LEFT])
+	_check(main._sok.moves == 9 and main._remnant_cell(g1) == Vector2i(5, 1) and main._remnant_cell(g2) == Vector2i(5, 4) and main._remnant_cell(g3) == Vector2i(4, 4) and main._remnant_cell(g4) == Vector2i(1, 4), "第 16 步：1 号到 _log[12]=(5,1)，2 号到 _log[9]=(5,4)，3 号到 _log[8]=(4,4)，4 号到 _log[5]=(1,4)")
+	_check(main._remnant_idx_at(g1, 16) == 12 and main._remnant_idx_at(g2, 16) == 9 and main._remnant_idx_at(g3, 16) == 8 and main._remnant_idx_at(g4, 16) == 5, "预览位置：_log[16] 时四个旧我分别在 _log[12]/_log[9]/_log[8]/_log[5]")
+	_check(main._remnant_idx_at(g3, 13) == -1 and main._remnant_idx_at(g4, 13) == -1, "预览出生门控：3、4 号在 _log[13] 时还没出生")
+	await _walk(main, [Sokoban.DOWN])
+	_check(main._sok.player == Vector2i(1, 2) and main._sok.moves == 10, "第 17 步：B 走到 (1,2)，步数 10")
+	_check(main._remnants.size() == 6 and main._remnant_counter == 6, "第 17 步：2 号落脚在回溯点 _log[10] → 再复刻两次回溯，分叉出 5 号、6 号（共 6 个旧我，不设上限）")
+	var g5: Dictionary = main._remnants[4]
+	var g6: Dictionary = main._remnants[5]
+	_check(int(g5["num"]) == 5 and int(g5["lag"]) == 11 and int(g5["start"]) == 6 and main._remnant_cell(g5) == Vector2i(2, 4), "5 号来自第 1 次回溯：从 _log[6]=(2,4) 出发，落后 17-6=11 步")
+	_check(int(g6["num"]) == 6 and int(g6["lag"]) == 14 and int(g6["start"]) == 3 and main._remnant_cell(g6) == Vector2i(1, 2), "6 号来自第 2 次回溯：从 _log[3]=(1,2) 出发，落后 17-3=14 步")
+	_check(main._remnant_cell(g1) == Vector2i(4, 1) and main._remnant_cell(g2) == Vector2i(5, 3) and main._remnant_cell(g3) == Vector2i(5, 4) and main._remnant_cell(g4) == Vector2i(2, 4), "原有四个旧我照常各走一步：_log[13]=(4,1)、_log[10]=(5,3)、_log[9]=(5,4)、_log[6]=(2,4)")
+	_check(main._log.size() == 18 and main._sok.boxes == ([Vector2i(3, 2), Vector2i(3, 3)] as Array[Vector2i]), "箱子仍未被碰到，_log 增到 18 项")
+	_check(main._alive_remnant_count(13) == 2 and main._alive_remnant_count(14) == 4 and main._alive_remnant_count(16) == 4 and main._alive_remnant_count(17) == 6, "出生门控：_log[13]→2、_log[14]→4、_log[16]→4、_log[17]→6")
+	# 分叉特效：第 17 步同一步分出两个，落点分别在原点 (2,4) 与 (1,2)
+	var fx_cells: Array = []
+	for e in main._fork_fx:
+		fx_cells.append(e["cell"])
+	_check(fx_cells.has(Vector2i(2, 4)) and fx_cells.has(Vector2i(1, 2)), "第 17 步的两个分叉各在原点 (2,4)、(1,2) 生成扩散光环")
+	main._on_tab_pressed()
+	await process_frame
+	_check(main._pushes_value.text == "6", "时间模式 HUD 旧我数 = 6")
+	main._handle_time_key(_key(KEY_ESCAPE))
+	await process_frame
+	# 重来清空
+	main._on_restart()
+	await process_frame
+	_check(main._remnants.is_empty() and main._remnant_counter == 0 and main._rewind_events.is_empty() and main._log.size() == 1, "重来清空所有旧我、回溯事件与 _log")
+	main.queue_free()
+	await process_frame
+	await process_frame
+
+
+## 关卡回归（真实主场景）：第 7 关「有去无回」与第 9 关「同步执行」的已知解法在分叉旧我模型下仍能通关。
+## 这两个解法都只用「回溯后旧我走第一遍旧路」的推动，不依赖旧我绕圈，因此模型改写后仍然成立。
+func _test_level_flow_regression() -> void:
+	# 第 7 关：UDUDRR → 回溯到第 0 步 → RRRR → 回溯到刚走 1 步时 → R 通关
+	var main: Node = await _spawn_main(6)
+	await _walk(main, [Sokoban.UP, Sokoban.DOWN, Sokoban.UP, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT])
+	_check(main._sok.player == Vector2i(3, 2) and main._sok.moves == 6 and main._sok.boxes == ([Vector2i(4, 2), Vector2i(5, 2)] as Array[Vector2i]), "L7 准备：UDUDRR 后玩家 (3,2)，两只箱子在 (4,2)(5,2)")
+	main._on_tab_pressed()
+	await process_frame
+	for i in 6:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	_check(main._scrub_idx == 0, "L7：光标回到第 0 步")
+	main._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 6 and main._sok.moves == 0 and main._sok.player == Vector2i(3, 2), "L7：回溯到第 0 步，1 号旧我落后 6 步，玩家留在 (3,2)")
+	await _walk(main, [Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.RIGHT])
+	_check(main._sok.player == Vector2i(7, 2) and main._sok.moves == 4 and main._sok.boxes == ([Vector2i(2, 2), Vector2i(8, 2)] as Array[Vector2i]), "L7：RRRR 把 (5,2) 的箱子顺两扇门推到 (8,2)，玩家到 (7,2)")
+	_check(not main._sok.won and main._remnants.size() == 1, "L7：此时还没通关（箱子不在终点），1 号旧我仍在左室走")
+	main._on_tab_pressed()
+	await process_frame
+	for i in 3:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	_check(main._scrub_idx == 2 and main._preview_node()["player"] == Vector2i(4, 2), "L7：回溯光标回到刚走 1 步时（玩家 (4,2)，箱子在 (6,2) 终点上）")
+	main._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main._remnants.size() == 2 and int(main._remnants[1]["lag"]) == 3 and main._sok.moves == 1, "L7：再回溯得到 2 号旧我（落后 3 步），世界回到第 1 步")
+	await _walk(main, [Sokoban.RIGHT])
+	_check(main._sok.player == Vector2i(8, 2) and main._sok.won and main._won_active, "L7：最后向右走上 E，1 号旧我把 (2,2) 的箱子推回终点 (3,2)，两只箱子都在终点 → 通关")
+	_check(main._sok.boxes.size() == 2, "L7：两只箱子都还在（没有爆炸）")
+	main.queue_free()
+	await process_frame
+
+	# 第 9 关「同步执行」：41 步旧路线 + 连续 4 次回溯到 32/24/16/6 + 最后一步 R
+	main = await _spawn_main(8)
+	var route := "LLDDDRULDDRRRRULLDRRUUULDRUULLLDRULLDDDDR"
+	var dmap := {"L": Sokoban.LEFT, "R": Sokoban.RIGHT, "U": Sokoban.UP, "D": Sokoban.DOWN}
+	var dirs: Array = []
+	for ch in route:
+		dirs.append(dmap[ch])
+	await _walk(main, dirs)
+	_check(main._sok.moves == 41 and main._sok.player == Vector2i(2, 5) and not main._sok.won, "L9 准备：41 步旧路线走完，玩家停在 (2,5)")
+	main._on_tab_pressed()
+	await process_frame
+	var qns: Array = [9, 9, 9, 11]
+	for k in qns.size():
+		if k > 0:
+			main._on_tab_pressed()   # 上一次确认后已回到普通盘面，重新进入时间模式
+			await process_frame
+		for i in int(qns[k]):
+			main._handle_time_key(_key(KEY_Q))
+			await process_frame
+		main._handle_time_key(_key(KEY_ENTER))
+		await process_frame
+	_check(main._remnants.size() == 4 and main._sok.moves == 6 and main._sok.player == Vector2i(2, 5), "L9：连续 4 次回溯回到第 6 步，4 个旧我全部在场，玩家留在 (2,5)")
+	var gpos: Array = []
+	for g in main._remnants:
+		gpos.append(main._remnant_cell(g))
+	_check(gpos == ([Vector2i(2, 2), Vector2i(4, 2), Vector2i(4, 4), Vector2i(2, 4)] as Array), "L9：4 个旧我分别站在四个角 (2,2)(4,2)(4,4)(2,4)")
+	_check(_cells_eq(main._sok.boxes, [Vector2i(2, 3), Vector2i(3, 2), Vector2i(3, 4), Vector2i(4, 3)]), "L9：第 6 步盘面四只箱子都在四条边中点")
+	await _walk(main, [Sokoban.RIGHT])
+	_check(main._sok.player == Vector2i(3, 5) and main._sok.won and main._won_active, "L9：最后向右走上 E，4 个旧我同时各推一只箱子进角 → 通关")
+	_check(_cells_eq(main._sok.boxes, [Vector2i(2, 2), Vector2i(4, 2), Vector2i(2, 4), Vector2i(4, 4)]), "L9：四只箱子同时落进四个角")
+	main.queue_free()
+	await process_frame
+
+
+# ---------------------------------------------------------------------------
+# 18. 机关：按钮 / 电线 / 门
+# ---------------------------------------------------------------------------
+
+## 机关测试地图（10×5）：玩家 (2,2)，箱子 (3,2)，按钮 (5,2)，门 (7,2)。
+const MECH_ROWS: Array = [
+	"##########",
+	"#        #",
+	"# @$     #",
+	"#        #",
+	"##########",
+]
+
+## 夹爆测试地图（9×5）：玩家 (1,2)，箱子 (2,2)(5,2)，按钮 (3,2)，门 (6,2)。
+const MECH_CRUSH_ROWS: Array = [
+	"#########",
+	"#       #",
+	"#@$  $  #",
+	"#       #",
+	"#########",
+]
+
+## 旧我踩按钮测试地图（9×5）：玩家 (1,2)，按钮 (2,2)，门 (5,2)；箱子 (4,3) 与终点 (6,3) 不挡路。
+const GHOST_BTN_ROWS: Array = [
+	"#########",
+	"#       #",
+	"#@      #",
+	"#   $ . #",
+	"#########",
+]
+
+
+## 在纯逻辑里按方向键走一串：返回最后一次 try_move 的结果列表。
+func _sok_move(s: Sokoban, dir: Vector2i) -> Dictionary:
+	return s.try_move(dir)
+
+
+func _test_mechanisms() -> void:
+	# —— 电线数据结构：单位线段 / 解析 / 规范化 ——
+	var h: Array[Vector4i] = Sokoban.wire_units_from_segment(0, 0, 3, 0)
+	_check(h.size() == 3 and h[0] == Vector4i(0, 0, 1, 0) and h[2] == Vector4i(2, 0, 3, 0), "水平电线拆成 3 根单位线段（较小端在前）")
+	var d: Array[Vector4i] = Sokoban.wire_units_from_segment(3, 3, 5, 5)
+	_check(d.size() == 2 and d[0] == Vector4i(3, 3, 4, 4) and d[1] == Vector4i(4, 4, 5, 5), "45° 斜电线拆成斜向单位线段")
+	_check(Sokoban.wire_units_from_segment(0, 0, 3, 1).is_empty(), "非水平 / 竖直 / 45° 的线不是合法电线")
+	_check(Sokoban.wire_units_from_segment(2, 2, 2, 2).is_empty(), "零长度线不是合法电线")
+	_check(Sokoban.wire_key(Vector2i(2, 1), Vector2i(0, 1)) == Vector4i(0, 1, 2, 1), "wire_key 把较小端点放前面")
+	_check(Sokoban.parse_wire_entry([2, 0, 0, 0]).size() == 2, "parse_wire_entry 接受 4 元数组并拆单位线段")
+	_check(Sokoban.parse_wire_entry(Vector4i(0, 0, 0, 2)).size() == 2, "parse_wire_entry 接受 Vector4i")
+	_check(Sokoban.parse_wire_entry("x").is_empty() and Sokoban.parse_wire_entry([1, 2, 3]).is_empty(), "非法电线条目返回空")
+	var nw: Array = Sokoban.normalize_wires([[2, 0, 0, 0], [0, 0, 1, 0], [0, 0, 3, 0], [0, 1, 0, 3]])
+	_check(nw.size() == 5 and nw[0] == [0, 0, 1, 0] and nw[1] == [0, 1, 0, 2] and nw[2] == [0, 2, 0, 3] and nw[3] == [1, 0, 2, 0] and nw[4] == [2, 0, 3, 0], "normalize_wires：拆分、去重并按端点排序")
+	var nc: Array = Sokoban.normalize_cell_list([[3, 2], [1, 2], [3, 2], [0, 1]])
+	_check(nc == ([[0, 1], [1, 2], [3, 2]] as Array), "normalize_cell_list：去重并按行列排序")
+
+	# —— 箱子压按钮 → 门打开 → 人可以穿过；箱子离开按钮 → 门关 ——
+	var s: Sokoban = Sokoban.new()
+	s.load_level(MECH_ROWS, [], [[11, 5, 15, 5]], [[5, 2]], [[7, 2]])
+	_check(s.buttons.has(Vector2i(5, 2)) and s.gates.has(Vector2i(7, 2)) and s.wires.size() == 4, "载入按钮 / 门 / 电线（4 根单位线段）")
+	_check(not bool(s.button_down.get(Vector2i(5, 2), true)), "初始按钮是松开的")
+	_check(s.is_solid(Vector2i(7, 2)) and not bool(s.gate_open.get(Vector2i(7, 2), true)), "初始门关着：和墙一样不可进入")
+	var r1: Dictionary = s.try_move(Sokoban.RIGHT)
+	_check(r1["moved"] and r1["pushed"] and s.boxes.has(Vector2i(4, 2)) and not s.gate_open.get(Vector2i(7, 2), true), "把箱子推到按钮前一格：门还关着")
+	var r2: Dictionary = s.try_move(Sokoban.RIGHT)
+	_check(r2["moved"] and s.boxes.has(Vector2i(5, 2)) and bool(s.button_down.get(Vector2i(5, 2), false)), "箱子被推上按钮：按钮踩下")
+	_check(bool(s.gate_open.get(Vector2i(7, 2), false)) and not s.is_solid(Vector2i(7, 2)), "箱子压住按钮：门打开，格子变成可通行")
+	_check(r2["mech"]["pressed"] == ([Vector2i(5, 2)] as Array) and r2["mech"]["opened"] == ([Vector2i(7, 2)] as Array), "本次动作的 mech 明细：按下 (5,2)、打开 (7,2)")
+	_check(s.wire_on.size() == 4, "按钮踩下后整条电线通电（4 根全亮）")
+	var sp: Array[Vector2i] = s.supply_path(Vector2i(7, 2))
+	_check(sp.size() == 5 and sp[0] == Vector2i(15, 5) and sp[4] == Vector2i(11, 5), "供电路径：门中心 (15,5) 沿电线到按钮中心 (11,5)")
+	_check(s.supply_path(Vector2i(5, 2)).is_empty(), "按钮所在格没有门，取不到供电路径")
+	# 绕到门后面：上、右、右、下、右、右
+	for mv in [Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT, Sokoban.RIGHT]:
+		s.try_move(mv)
+	_check(s.player == Vector2i(8, 2), "门开着时可以踩上去并穿过去（到达 (8,2)）")
+
+	# —— 撤销：门的状态跟着盘面回去 ——
+	s.load_level(MECH_ROWS, [], [[11, 5, 15, 5]], [[5, 2]], [[7, 2]])
+	s.try_move(Sokoban.RIGHT)
+	s.try_move(Sokoban.RIGHT)
+	_check(bool(s.gate_open.get(Vector2i(7, 2), false)), "撤销前门是开的")
+	s.undo()
+	_check(s.boxes.has(Vector2i(4, 2)) and not bool(s.button_down.get(Vector2i(5, 2), true)), "撤销一步：箱子回到 (4,2)，按钮松开")
+	_check(not bool(s.gate_open.get(Vector2i(7, 2), true)) and s.is_solid(Vector2i(7, 2)), "撤销后门重新关上")
+
+	# —— 45° 斜电线连通；没接电线的门不受影响；eval_mechanisms 是纯查询 ——
+	s.load_level(MECH_ROWS, [], [[9, 3, 11, 5]], [[4, 1]], [[5, 2], [7, 2]])
+	_check(s._gate_buttons.get(Vector2i(5, 2), []) == ([Vector2i(4, 1)] as Array), "45° 斜电线把按钮 (4,1) 与门 (5,2) 连起来")
+	_check((s._gate_buttons.get(Vector2i(7, 2), []) as Array).is_empty(), "没有电线相连的门 (7,2) 不在该按钮的连通里")
+	var m: Dictionary = s.eval_mechanisms([Vector2i(3, 2)], Vector2i(4, 1))
+	_check(bool(m["gates"][Vector2i(5, 2)]) and not bool(m["gates"][Vector2i(7, 2)]), "纯查询：虚拟玩家站在按钮上 → 只打开连线的门 (5,2)")
+	_check(not bool(s.gate_open.get(Vector2i(5, 2), true)), "eval_mechanisms 不改动真实状态（门仍关着）")
+	s.try_move(Sokoban.UP)
+	s.try_move(Sokoban.RIGHT)
+	s.try_move(Sokoban.RIGHT)
+	_check(s.player == Vector2i(4, 1) and bool(s.gate_open.get(Vector2i(5, 2), false)), "玩家自己走上按钮 (4,1)：斜线连通的门 (5,2) 打开")
+	_check(not bool(s.gate_open.get(Vector2i(7, 2), true)) and s.is_solid(Vector2i(7, 2)), "未连线的门 (7,2) 仍关着、不可进入")
+	_check(s.wire_on.size() == 2, "斜电线 2 根单位线段都通电")
+
+	# —— 旧我（ghost_cells）也能踩按钮 / 压住门：和玩家、箱子一样参与机关判定 ——
+	s.load_level(MECH_ROWS, [], [[11, 5, 15, 5]], [[5, 2]], [[7, 2]])
+	var mg: Dictionary = s.eval_mechanisms([], Vector2i(2, 2), [Vector2i(5, 2)])
+	_check(bool(mg["buttons"][Vector2i(5, 2)]) and bool(mg["gates"][Vector2i(7, 2)]) and (mg["wires"] as Dictionary).size() == 4, "纯查询：虚拟旧我站在按钮 (5,2) 上 → 按钮踩下、门 (7,2) 打开、电线全亮")
+	s.ghost_cells.clear()
+	s.ghost_cells.append(Vector2i(5, 2))
+	s._init_mechanisms()
+	_check(bool(s.button_down.get(Vector2i(5, 2), false)) and bool(s.gate_open.get(Vector2i(7, 2), false)), "ghost_cells 里有旧我站在按钮上：按钮被踩下、门打开")
+	_check(s.supply_path(Vector2i(7, 2)).size() == 5, "旧我踩下的按钮同样给门供电（供电路径 5 个格点）")
+	s.ghost_cells.clear()
+	s.try_move(Sokoban.RIGHT)
+	_check(not bool(s.button_down.get(Vector2i(5, 2), true)) and not bool(s.gate_open.get(Vector2i(7, 2), true)) and s.is_solid(Vector2i(7, 2)), "旧我离开按钮（ghost_cells 清空）后下一次结算：按钮松开、门关上")
+	s.load_level(MECH_ROWS, [], [[11, 5, 15, 5]], [[5, 2]], [[7, 2]])
+	s.ghost_cells.append(Vector2i(7, 2))
+	s._init_mechanisms()
+	_check(not bool(s.button_down.get(Vector2i(5, 2), true)) and bool(s.gate_open.get(Vector2i(7, 2), false)) and not s.is_solid(Vector2i(7, 2)), "旧我站在门格 (7,2) 上：按钮没踩，门也被按住保持打开")
+	s.ghost_cells.clear()
+	s.try_move(Sokoban.RIGHT)
+	_check(not bool(s.gate_open.get(Vector2i(7, 2), true)) and s.is_solid(Vector2i(7, 2)), "旧我离开门格后门关上")
+
+	# —— 按钮与门相邻：人踩按钮门开 → 站到门上时人按住门，门不关；离开门格后门才关上 ——
+	var rows3: Array = [
+		"########",
+		"#      #",
+		"# @    #",
+		"#      #",
+		"########",
+	]
+	s.load_level(rows3, [], [[9, 5, 11, 5]], [[4, 2]], [[5, 2]])
+	s.try_move(Sokoban.RIGHT)
+	_check(s.player == Vector2i(3, 2) and s.is_solid(Vector2i(5, 2)), "走到按钮前一格：门关着")
+	s.try_move(Sokoban.RIGHT)
+	_check(s.player == Vector2i(4, 2) and bool(s.gate_open.get(Vector2i(5, 2), false)), "走上按钮：门打开")
+	var r_on: Dictionary = s.try_move(Sokoban.RIGHT)
+	_check(r_on["moved"] and s.player == Vector2i(5, 2), "从按钮走上开着的门格")
+	_check(bool(s.gate_open.get(Vector2i(5, 2), false)) and not s.is_solid(Vector2i(5, 2)), "离开按钮但人站在门上：按住门，门保持打开")
+	_check(r_on["mech"]["released"] == ([Vector2i(4, 2)] as Array) and (r_on["mech"]["closed"] as Array).is_empty(), "mech 明细：松开 (4,2)，门没有关上")
+	_check((r_on["crushed"] as Array).is_empty(), "不会夹爆")
+	var r_off: Dictionary = s.try_move(Sokoban.RIGHT)
+	_check(r_off["moved"] and s.player == Vector2i(6, 2), "从门格走到右侧空地")
+	_check(not bool(s.gate_open.get(Vector2i(5, 2), true)) and s.is_solid(Vector2i(5, 2)), "离开门格后门才关上")
+	_check(r_off["mech"]["closed"] == ([Vector2i(5, 2)] as Array), "mech 明细：离开门格那一步关闭 (5,2)")
+	var r_back: Dictionary = s.try_move(Sokoban.LEFT)
+	_check(not r_back["moved"] and s.player == Vector2i(6, 2), "关着的门挡住去路：不能走回去")
+
+	# —— 门上有箱子按住门 → 不会关上，箱子也不会被夹爆；箱子与人都离开门格后才关上 ——
+	s.load_level(MECH_CRUSH_ROWS, [], [[7, 5, 13, 5]], [[3, 2]], [[6, 2]])
+	s.try_move(Sokoban.RIGHT)  # 箱子1 → 按钮 (3,2)，门开
+	_check(s.boxes.has(Vector2i(3, 2)) and bool(s.gate_open.get(Vector2i(6, 2), false)), "箱子1 压住按钮 (3,2)：门 (6,2) 打开")
+	for mv in [Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT]:
+		s.try_move(mv)
+	_check(s.player == Vector2i(5, 2) and s.boxes.has(Vector2i(6, 2)), "箱子2 被推到开着的门格 (6,2) 上")
+	for mv in [Sokoban.UP, Sokoban.LEFT, Sokoban.LEFT, Sokoban.LEFT, Sokoban.DOWN, Sokoban.RIGHT]:
+		s.try_move(mv)
+	_check(s.player == Vector2i(3, 2) and s.boxes.has(Vector2i(4, 2)) and s.boxes.has(Vector2i(6, 2)), "把箱子1 推离按钮、自己站到按钮 (3,2) 上：箱子2 还压在门格上")
+	_check(bool(s.gate_open.get(Vector2i(6, 2), false)), "玩家压着按钮：门还开着")
+	var r_hold: Dictionary = s.try_move(Sokoban.UP)
+	_check(r_hold["moved"] and s.player == Vector2i(3, 1), "玩家从按钮上走开")
+	_check(bool(s.gate_open.get(Vector2i(6, 2), false)) and not s.is_solid(Vector2i(6, 2)), "箱子压在门格 (6,2) 上：门关不上，保持打开")
+	_check((r_hold["crushed"] as Array).is_empty() and s.boxes.size() == 2 and s.boxes.has(Vector2i(6, 2)), "箱子不会被夹爆，仍留在门格上")
+	_check(_cells_eq(r_hold["mech"]["released"], [Vector2i(3, 2)]) and (r_hold["mech"]["closed"] as Array).is_empty(), "mech 明细：松开按钮 (3,2)，但没有门关上")
+	for mv in [Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT]:
+		s.try_move(mv)
+	_check(s.player == Vector2i(6, 2) and s.boxes.has(Vector2i(7, 2)) and bool(s.gate_open.get(Vector2i(6, 2), false)), "把箱子推离门格、玩家站到门上：改由玩家按住，门仍开着")
+	var r_leave: Dictionary = s.try_move(Sokoban.UP)
+	_check(r_leave["moved"] and s.player == Vector2i(6, 1), "玩家离开门格")
+	_check(not bool(s.gate_open.get(Vector2i(6, 2), true)) and s.is_solid(Vector2i(6, 2)), "门格空了，门才关上")
+	_check(r_leave["mech"]["closed"] == ([Vector2i(6, 2)] as Array), "mech 明细：关闭 (6,2)")
+	s.reset()
+	_check(s.boxes.size() == 2 and s.boxes.has(Vector2i(2, 2)) and s.boxes.has(Vector2i(5, 2)), "重来：两只箱子都回到初始位置")
+	_check(s.is_solid(Vector2i(6, 2)) and not bool(s.gate_open.get(Vector2i(6, 2), true)), "重来后门关着、按钮松开")
+
+	# —— 旧我（push_chain）被关着的门挡住；隔着开着的门可以走 ——
+	s.load_level(MECH_ROWS, [], [[11, 5, 15, 5]], [[5, 2]], [[7, 2]])
+	var pc_blocked: Dictionary = s.push_chain(Vector2i(6, 2), Sokoban.RIGHT)
+	_check(pc_blocked["blocked"] and not pc_blocked["ok"], "旧我面前是关着的门：这一步作废（和墙一样挡住）")
+	s.try_move(Sokoban.RIGHT)
+	s.try_move(Sokoban.RIGHT)
+	_check(bool(s.gate_open.get(Vector2i(7, 2), false)), "箱子压按钮后门开着")
+	for mv in [Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT]:
+		s.try_move(mv)
+	_check(s.player == Vector2i(7, 2) and bool(s.gate_open.get(Vector2i(7, 2), false)), "玩家站到开着的门格 (7,2) 上")
+	var pc_through: Dictionary = s.push_chain(Vector2i(6, 2), Sokoban.RIGHT)
+	_check(pc_through["ok"] and not pc_through["blocked"] and pc_through["pushed_player"], "门开着时旧我可以走进去")
+	_check(s.player == Vector2i(8, 2), "旧我把站在门格 (7,2) 上的玩家一起推走")
+
+	# —— 主场景接上机关：夹爆箱子会生成爆炸特效（_blasts）与回放事件 ——
+	var main: Node = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	await process_frame
+	main._load_custom(MECH_CRUSH_ROWS, "机关地图", [], [[7, 5, 13, 5]], [[3, 2]], [[6, 2]])
+	await process_frame
+	_check(main._sok.buttons.has(Vector2i(3, 2)) and main._sok.gates.has(Vector2i(6, 2)) and main._sok.wires.size() == 6, "主场景载入自定义关卡时把电线 / 按钮 / 门一起带上")
+	var script: Array = [
+		Sokoban.RIGHT, Sokoban.UP, Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT,
+		Sokoban.UP, Sokoban.LEFT, Sokoban.LEFT, Sokoban.LEFT, Sokoban.DOWN, Sokoban.RIGHT,
+	]
+	for mv in script:
+		await _walk(main, [mv])
+	_check(main._sok.player == Vector2i(3, 2) and main._sok.boxes.has(Vector2i(6, 2)) and main._sok.gate_open.get(Vector2i(6, 2), false), "主场景：玩家站上按钮，另一只箱子压在开着的门上")
+	await _walk(main, [Sokoban.UP])
+	_check(main._sok.player == Vector2i(3, 1) and _cells_eq(main._sok.boxes, [Vector2i(4, 2), Vector2i(6, 2)]), "主场景：玩家离开按钮，箱子压在门上把门按住，箱子没被夹爆")
+	_check(bool(main._sok.gate_open.get(Vector2i(6, 2), false)), "主场景：门被箱子按住保持打开")
+	for mv in [Sokoban.RIGHT, Sokoban.RIGHT, Sokoban.DOWN, Sokoban.RIGHT]:
+		await _walk(main, [mv])
+	_check(main._sok.player == Vector2i(6, 2) and main._sok.boxes.has(Vector2i(7, 2)), "主场景：把箱子推离门格，玩家自己站在门上按住")
+	_check(bool(main._sok.gate_open.get(Vector2i(6, 2), false)), "主场景：玩家站在门上时门仍开着")
+	await _walk(main, [Sokoban.UP])
+	_check(main._sok.player == Vector2i(6, 1) and not bool(main._sok.gate_open.get(Vector2i(6, 2), true)) and main._sok.is_solid(Vector2i(6, 2)), "主场景：玩家离开门格后门关上")
+	main.queue_free()
+	await process_frame
+
+	# —— 主场景：旧我走到按钮上把门踩开；玩家过门、旧我分叉继续踩按钮、旧我站到门上压住门、最后离开才关上 ——
+	var main2: Node = load("res://scenes/main.tscn").instantiate()
+	root.add_child(main2)
+	await process_frame
+	await process_frame
+	main2._load_custom(GHOST_BTN_ROWS, "旧我踩按钮", [], [[5, 5, 11, 5]], [[2, 2]], [[5, 2]])
+	await process_frame
+	_check(main2._sok.buttons.has(Vector2i(2, 2)) and main2._sok.gates.has(Vector2i(5, 2)) and main2._sok.wires.size() == 6, "旧我踩按钮地图：按钮 (2,2)、门 (5,2)、电线 6 段（每步一个格点）")
+	await _walk(main2, [Sokoban.RIGHT, Sokoban.RIGHT])
+	_check(main2._sok.player == Vector2i(3, 2) and main2._sok.moves == 2 and main2._remnants.is_empty(), "玩家走到 (3,2)（经过按钮 (2,2)）准备回溯")
+	main2._on_tab_pressed()
+	await process_frame
+	main2._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
+	await process_frame
+	main2._input(_wheel(MOUSE_BUTTON_WHEEL_UP))
+	await process_frame
+	_check(main2._scrub_idx == 0 and main2._preview_node()["player"] == Vector2i(1, 2), "时间模式光标退到第 0 步 (1,2)")
+	main2._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main2._sok.player == Vector2i(3, 2) and main2._remnants.size() == 1 and int(main2._remnants[0]["lag"]) == 2, "回溯到第 0 步：玩家留在 (3,2)，1 号旧我从 (1,2) 出发落后 2 步")
+	_check(main2._sok.ghost_cells == ([Vector2i(1, 2)] as Array[Vector2i]), "回溯完成时逻辑层同步到旧我在 (1,2)")
+	_check(not bool(main2._sok.button_down.get(Vector2i(2, 2), true)) and main2._sok.is_solid(Vector2i(5, 2)), "旧我在 (1,2) 还没踩按钮：门关着")
+	await _walk(main2, [Sokoban.RIGHT])
+	_check(main2._sok.player == Vector2i(4, 2) and main2._remnants.size() == 1, "玩家走到 (4,2)，旧我走到 (2,2)")
+	_check(bool(main2._sok.button_down.get(Vector2i(2, 2), false)) and bool(main2._sok.gate_open.get(Vector2i(5, 2), false)) and not main2._sok.is_solid(Vector2i(5, 2)), "旧我踩上按钮 (2,2)：按钮踩下、门 (5,2) 打开")
+	_check(main2._sok.supply_path(Vector2i(5, 2)).size() == 7, "旧我踩下的按钮给门供电：供电路径 7 个格点")
+	await _walk(main2, [Sokoban.RIGHT])
+	_check(main2._sok.player == Vector2i(5, 2) and not bool(main2._sok.button_down.get(Vector2i(2, 2), true)) and bool(main2._sok.gate_open.get(Vector2i(5, 2), false)), "玩家走上开着的门格：旧我离开按钮，玩家站在门上按住，门保持打开")
+	_check(main2._remnants.size() == 2, "旧我走到回溯点分出新副本：共 2 个旧我")
+	await _walk(main2, [Sokoban.RIGHT])
+	_check(main2._sok.player == Vector2i(6, 2) and bool(main2._sok.button_down.get(Vector2i(2, 2), false)) and bool(main2._sok.gate_open.get(Vector2i(5, 2), false)), "玩家离开门格后，新分出的旧我踩上按钮 (2,2)：门继续开着")
+	await _walk(main2, [Sokoban.RIGHT])
+	_check(main2._sok.player == Vector2i(7, 2) and main2._remnants.size() == 3 and main2._sok.ghost_cells.has(Vector2i(5, 2)), "旧我站到门格 (5,2) 上，另一个旧我离开按钮，同时分出 3 号旧我")
+	_check(not bool(main2._sok.button_down.get(Vector2i(2, 2), true)) and bool(main2._sok.gate_open.get(Vector2i(5, 2), false)), "按钮松开但旧我站在门上按住：门仍开着")
+	await _walk(main2, [Sokoban.UP])
+	_check(main2._sok.player == Vector2i(7, 1) and not main2._sok.ghost_cells.has(Vector2i(5, 2)), "玩家上移：旧我离开门格 (5,2)")
+	_check(bool(main2._sok.button_down.get(Vector2i(2, 2), false)) and bool(main2._sok.gate_open.get(Vector2i(5, 2), false)), "3 号旧我从 (1,2) 走到按钮 (2,2) 上，又把门踩开")
+	main2.queue_free()
 	await process_frame
