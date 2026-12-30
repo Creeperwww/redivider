@@ -2033,6 +2033,34 @@ func _test_level_flow_regression() -> void:
 	main.queue_free()
 	await process_frame
 
+	# 第 12 关「双人舞会」：29 步旧路（把箱子推到按钮上压住、反复穿门留下轨迹、再推箱下行到 (2,4)）→ 回溯到第 9 步
+	# → 15 步新路线：旧我在 (3,4)→(4,4) 依次按住两扇门，玩家把箱子一路推上终点 (6,4) 并站上 E。
+	main = await _spawn_main(11)
+	var dmap12 := {"L": Sokoban.LEFT, "R": Sokoban.RIGHT, "U": Sokoban.UP, "D": Sokoban.DOWN}
+	var dirs12: Array = []
+	for ch in "URRRRDLLLDDRLRLRLRLRLUUULDDLD":
+		dirs12.append(dmap12[ch])
+	await _walk(main, dirs12)
+	_check(main._sok.moves == 29 and main._sok.player == Vector2i(1, 4) and _cells_eq(main._sok.boxes, [Vector2i(2, 4)]), "L12 准备：29 步旧路线走完，玩家停在 (1,4)，箱子在 (2,4)")
+	main._on_tab_pressed()
+	await process_frame
+	for i in 20:
+		main._handle_time_key(_key(KEY_Q))
+		await process_frame
+	_check(main._scrub_idx == 9, "L12：回溯光标回到第 9 步")
+	main._handle_time_key(_key(KEY_ENTER))
+	await process_frame
+	_check(main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 20 and main._sok.moves == 9, "L12：回溯到第 9 步，1 号旧我落后 20 步")
+	_check(main._sok.player == Vector2i(1, 4) and _cells_eq(main._sok.boxes, [Vector2i(2, 2)]), "L12：玩家留在 (1,4)，箱子回到按钮 (2,2) 上把门压开")
+	var dirs12b: Array = []
+	for ch in "UDUUURDDLDRRRRR":
+		dirs12b.append(dmap12[ch])
+	await _walk(main, dirs12b)
+	_check(main._sok.won and main._won_active, "L12：15 步新路线（旧我按住两扇门）把箱子推到 (6,4) 并站上 E → 通关")
+	_check(main._sok.player == Vector2i(5, 4) and _cells_eq(main._sok.boxes, [Vector2i(6, 4)]), "L12：通关时玩家在 E (5,4)、箱子在终点 (6,4)")
+	main.queue_free()
+	await process_frame
+
 
 # ---------------------------------------------------------------------------
 # 18. 机关：按钮 / 电线 / 门
