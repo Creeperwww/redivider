@@ -225,20 +225,21 @@ func _test_level_data() -> void:
 		_check(bool(ls.button_down.get(Vector2i(2, 2), false)), tag + "：开局玩家站在按钮上，按钮被踩下")
 		_check(bool(ls.gate_open.get(Vector2i(5, 1), false)) and bool(ls.gate_open.get(Vector2i(5, 3), false)), tag + "：两扇门都通过电线连到按钮，开局打开")
 		_check(ls.supply_path(Vector2i(5, 1)).size() == 7 and ls.supply_path(Vector2i(5, 3)).size() == 7, tag + "：两扇门到按钮的供电路径各经过 7 个格点")
-	# 第 12 关：8×6，玩家踩按钮、两扇门 (3,4)(4,4) 堵住右侧，箱子 (5,2) 要推到 (6,4)
+	# 第 12 关：8×6，玩家 (3,2) 与箱子 (5,2)，按钮 (2,2)，三扇门 (2,4)(3,4)(4,4) 堵住右侧
 	var l12: Dictionary = LevelsScript.LIST[11]
 	var l12r: Array = l12["rows"]
 	_check(l12r.size() == 6 and String(l12r[0]).length() == 8, "第 12 关是 8 列 × 6 行盘面")
 	var l12s: Sokoban = SokobanScript.new()
 	l12s.load_level(l12r, l12.get("doors", []), l12["wires"], l12["buttons"], l12["gates"])
 	_check(l12s.buttons.size() == 1 and l12s.buttons.has(Vector2i(2, 2)), "第 12 关：按钮在 (2,2)")
-	_check(l12s.gates.size() == 2 and l12s.gates.has(Vector2i(3, 4)) and l12s.gates.has(Vector2i(4, 4)), "第 12 关：门在 (3,4) 与 (4,4)")
-	_check(l12s.wires.size() == 6, "第 12 关：6 根单位电线")
-	_check(l12s.player == Vector2i(2, 2) and l12s.boxes == ([Vector2i(5, 2)] as Array[Vector2i]), "第 12 关：玩家起点 (2,2) 正踩按钮，箱子在 (5,2)")
+	_check(l12s.gates.size() == 3 and l12s.gates.has(Vector2i(2, 4)) and l12s.gates.has(Vector2i(3, 4)) and l12s.gates.has(Vector2i(4, 4)), "第 12 关：门在 (2,4)、(3,4)、(4,4)")
+	_check(l12s.wires.size() == 8, "第 12 关：8 根单位电线")
+	_check(l12s.player == Vector2i(3, 2) and l12s.boxes == ([Vector2i(5, 2)] as Array[Vector2i]), "第 12 关：玩家起点 (3,2)，箱子在 (5,2)")
 	_check(l12s.is_player_goal(Vector2i(5, 4)) and l12s.is_goal(Vector2i(6, 4)) and l12s.goal_count() == 1, "第 12 关：玩家终点 E 在 (5,4)，箱子终点在 (6,4)")
-	_check(bool(l12s.button_down.get(Vector2i(2, 2), false)), "第 12 关：开局玩家站在按钮上，按钮被踩下")
-	_check(bool(l12s.gate_open.get(Vector2i(3, 4), false)) and bool(l12s.gate_open.get(Vector2i(4, 4), false)), "第 12 关：两扇门都经电线连到按钮，开局打开")
-	_check(l12s.supply_path(Vector2i(3, 4)).size() == 5 and l12s.supply_path(Vector2i(4, 4)).size() == 5, "第 12 关：两扇门到按钮的供电路径各经过 5 个格点")
+	_check(not bool(l12s.button_down.get(Vector2i(2, 2), false)), "第 12 关：开局按钮无人踩下")
+	_check(not bool(l12s.gate_open.get(Vector2i(2, 4), false)) and not bool(l12s.gate_open.get(Vector2i(3, 4), false)) and not bool(l12s.gate_open.get(Vector2i(4, 4), false)), "第 12 关：三扇门开局都关着")
+	var l12_pressed: Dictionary = {Vector2i(2, 2): true}
+	_check(l12s.supply_path(Vector2i(2, 4), l12_pressed).size() == 5 and l12s.supply_path(Vector2i(3, 4), l12_pressed).size() == 7 and l12s.supply_path(Vector2i(4, 4), l12_pressed).size() == 9, "第 12 关：按钮被踩下时，三扇门到按钮的供电路径分别经过 5 / 7 / 9 个格点")
 
 
 func _test_solutions() -> void:
@@ -2033,30 +2034,30 @@ func _test_level_flow_regression() -> void:
 	main.queue_free()
 	await process_frame
 
-	# 第 12 关「双人舞会」：29 步旧路（把箱子推到按钮上压住、反复穿门留下轨迹、再推箱下行到 (2,4)）→ 回溯到第 9 步
-	# → 15 步新路线：旧我在 (3,4)→(4,4) 依次按住两扇门，玩家把箱子一路推上终点 (6,4) 并站上 E。
+	# 第 12 关「双人舞会」：20 步旧路（把箱子一路左推到按钮 (2,2) 上压住、再绕过去把箱子推离 / 推回按钮留下踩按钮的轨迹）
+	# → 回溯 9 步到第 11 步 → 14 步新路线：两个错开一步的旧我交替踩住按钮，玩家把箱子推过三扇门到 (6,4) 并站上 E。
 	main = await _spawn_main(11)
 	var dmap12 := {"L": Sokoban.LEFT, "R": Sokoban.RIGHT, "U": Sokoban.UP, "D": Sokoban.DOWN}
 	var dirs12: Array = []
-	for ch in "URRRRDLLLDDRLRLRLRLRLUUULDDLD":
+	for ch in "URRRDLLLULLDRURRDLUL":
 		dirs12.append(dmap12[ch])
 	await _walk(main, dirs12)
-	_check(main._sok.moves == 29 and main._sok.player == Vector2i(1, 4) and _cells_eq(main._sok.boxes, [Vector2i(2, 4)]), "L12 准备：29 步旧路线走完，玩家停在 (1,4)，箱子在 (2,4)")
+	_check(main._sok.moves == 20 and main._sok.player == Vector2i(2, 1) and _cells_eq(main._sok.boxes, [Vector2i(2, 2)]), "L12 准备：20 步旧路线走完，玩家停在 (2,1)，箱子压在按钮 (2,2) 上")
 	main._on_tab_pressed()
 	await process_frame
-	for i in 20:
+	for i in 9:
 		main._handle_time_key(_key(KEY_Q))
 		await process_frame
-	_check(main._scrub_idx == 9, "L12：回溯光标回到第 9 步")
+	_check(main._scrub_idx == 11, "L12：回溯光标回到第 11 步")
 	main._handle_time_key(_key(KEY_ENTER))
 	await process_frame
-	_check(main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 20 and main._sok.moves == 9, "L12：回溯到第 9 步，1 号旧我落后 20 步")
-	_check(main._sok.player == Vector2i(1, 4) and _cells_eq(main._sok.boxes, [Vector2i(2, 2)]), "L12：玩家留在 (1,4)，箱子回到按钮 (2,2) 上把门压开")
+	_check(main._remnants.size() == 1 and int(main._remnants[0]["lag"]) == 9 and main._sok.moves == 11, "L12：回溯到第 11 步，1 号旧我落后 9 步")
+	_check(main._sok.player == Vector2i(2, 1) and _cells_eq(main._sok.boxes, [Vector2i(2, 2)]), "L12：玩家留在 (2,1)，箱子回到按钮 (2,2) 上把三扇门压开")
 	var dirs12b: Array = []
-	for ch in "UDUUURDDLDRRRRR":
+	for ch in "DDLDUDUDUDRRRR":
 		dirs12b.append(dmap12[ch])
 	await _walk(main, dirs12b)
-	_check(main._sok.won and main._won_active, "L12：15 步新路线（旧我按住两扇门）把箱子推到 (6,4) 并站上 E → 通关")
+	_check(main._sok.won and main._won_active, "L12：14 步新路线（两个旧我交替踩按钮）把箱子推过三扇门到 (6,4) 并站上 E → 通关")
 	_check(main._sok.player == Vector2i(5, 4) and _cells_eq(main._sok.boxes, [Vector2i(6, 4)]), "L12：通关时玩家在 E (5,4)、箱子在终点 (6,4)")
 	main.queue_free()
 	await process_frame
