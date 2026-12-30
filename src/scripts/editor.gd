@@ -1599,10 +1599,7 @@ func _draw_board() -> void:
 			if r + 1 < _rows and int(_cells[r + 1][c]) != KIND_WALL:
 				draw_line(Vector2(x0, y0 + _ts), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
 
-	# 电线：灰色 = 还没把按钮和门连起来；金色 = 所在连通分量两端已接上按钮和门（画完自动连接）
-	_draw_wires_editor()
-
-	# 各种终点标记：位于电线之上，不会被电线盖住
+	# 各种终点标记
 	for r in _rows:
 		for c in _cols:
 			if int(_cells[r][c]) == KIND_WALL:
@@ -1632,6 +1629,10 @@ func _draw_board() -> void:
 
 	# 单向门：贴在格子边界上，不占格子
 	_draw_doors()
+
+	# 电线：灰色 = 还没把按钮和门连起来；金色 = 所在连通分量两端已接上按钮和门（画完自动连接）
+	# 电线在门之上：门关着时也盖在门面上
+	_draw_wires_editor()
 
 	# 箱子与玩家
 	for r in _rows:

@@ -2413,8 +2413,8 @@ func _draw_board() -> void:
 		vis_ghost_cells = _ghost_cells_now()
 	var vis_mech: Dictionary = _sok.eval_mechanisms(vis_boxes_cells, Vector2i(player_cell.round()), vis_ghost_cells)
 
-	# 绘制层级（从低到高）：地板 → 网格线 → 电线 → 各种终点 → 按钮 → 墙 → 门 → 单向门 → 箱子 / 玩家 / 旧我 / 编号。
-	# 电线只比地板高一点：所有终点、按钮、墙、门都盖在电线上面。
+	# 绘制层级（从低到高）：地板 → 网格线 → 各种终点 → 按钮 → 墙 → 门 → 单向门 → 电线 → 箱子 / 玩家 / 旧我 / 编号。
+	# 电线在门之上：门关着时电线与光点仍然盖在门面上，通向门中心的光点不会被门挡住。
 	# 地板（严格直角网格：每个格子是纯色方块）
 	for r in gh:
 		for c in gw:
@@ -2443,12 +2443,7 @@ func _draw_board() -> void:
 			if r + 1 < gh and not _sok.is_wall(below):
 				draw_line(Vector2(x0, y0 + _ts), Vector2(x0 + _ts, y0 + _ts), grid_col, grid_lw)
 
-	# 电线：没通电灰色、通电金色；通电的门再画出从按钮沿电线匀速流向门的光点。
-	# 电线是除地板外最低的图层（在终点、按钮、墙、门之下）。
-	if not _sok.wires.is_empty():
-		_draw_wires(vis_mech)
-
-	# 各种终点（箱子终点 / 玩家终点）：位于电线之上，不会被电线盖住
+	# 各种终点（箱子终点 / 玩家终点）
 	for gcell: Vector2i in _sok.goals.keys():
 		var grect := Rect2(_origin + Vector2(gcell) * _ts, Vector2(_ts, _ts))
 		var center := grect.get_center()
@@ -2500,6 +2495,11 @@ func _draw_board() -> void:
 		var pa: Vector2 = _origin + (Vector2(ends[0]) + Vector2(0.5, 0.5)) * _ts
 		var pb: Vector2 = _origin + (Vector2(ends[1]) + Vector2(0.5, 0.5)) * _ts
 		_draw_edge_door((pa + pb) * 0.5, _sok.doors[key])
+
+	# 电线：没通电灰色、通电金色；通电的门再画出从按钮沿电线匀速流向门的光点。
+	# 电线在门之上：门关着时也盖在门面上。
+	if not _sok.wires.is_empty():
+		_draw_wires(vis_mech)
 
 	# 箱子
 	for b in view_boxes:
