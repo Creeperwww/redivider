@@ -2,10 +2,12 @@ extends Node2D
 ## REDIVIDER —— 主控制器：负责把 Sokoban 逻辑画出来，并提供界面、输入与存档。
 ## 正常走每一步都会写入时间线。Tab 进入时间回溯：Q / E 在历史步之间前后挪光标（Q=过去、E=未来；只预览，不改盘面），
 ## Enter 确认回溯到光标那一步：世界（箱子 / 步数 / 推箱数）回到那一步，但玩家操控的角色不会跟着回溯，留在原地不动。
-## 你实际走过的路记在 _log 里（只增不减）；回溯会在那一刻留下一个灰色“旧我”：
-## 它从回溯目标出发重走被跳过的那段路，并始终落后你 lag 步、沿着 _log（我走过的路）跟着我走。
-## 当旧我走到我当年回溯的那一格（回溯点）时，它也复刻那次回溯：从目标再生出一个新副本，自己沿着我的新路继续走。
-## 所以回溯一次之后旧我会不断分叉变多（被弃的那段路每 L 步，就每 L 步多出一个旧我），直到把路塞满。
+## 你实际走过的路记在 _log 里（只增不减）；每次回溯会在目标那一刻留下一个灰色“旧我”：
+## 每次回溯只产生一个旧我（不会分叉繁殖），它从回溯目标出发、沿 _log（我走过的路）重走被跳过的那段路；
+## 旧我按“世界时钟（当前时间线的步数 = moves）”出生：世界时间走到它的出生时刻（回溯目标那一步）它才出现，
+## 在那之前它不存在。回溯把时钟往回拨得更早时，已出生的旧我也会跟着回到相应时刻（出生时刻之前则暂时消失），
+## 等时间再次走到它的出生时刻才重新出生——所以两次回溯不会凭空多出两个旧我，只有时间走到那一刻才多出来。
+## 位置恒为 _log[at + (clock - birth)]（at = 目标节点的 _log 下标，birth = 目标节点的步数），和当年走的路完全一致。
 ## 历史不可违逆：旧我前进时不看阻挡，前方的当前自己或箱子都会被强行推动，
 ## 箱子被顶到墙上就爆炸；当前自己被顶到墙上则挤爆（死亡，只能按 Z 撤销或 R 重来）。
 ## 一步的动作分两拍演：先玩家走（0.085s），停顿 GHOST_DELAY（0.25s）让旧我蓄势，再让旧我滑过去（0.13s）；
@@ -21,7 +23,7 @@ const BOTTOM_H := 58.0
 ## 第 4 关（下标 3）讲回溯操作，第 5 关（下标 4）讲“因果效应”：平时一次只能推 1 个箱子，回溯后的记录不看阻挡、连锁推动。
 const TUTORIAL_BACKTRACK_LEVEL := 3
 const TUTORIAL_CAUSAL_LEVEL := 4
-const TUTORIAL_BACKTRACK_BODY := "按 Tab 或 C 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n被跳过的那段路会留下一个旧我：它从那里出发重走那段路，落后你几步、沿你走过的路跟着你；\n当它走到你回溯的那一格时，它会复刻这次回溯——从原点再生出一个新副本，自己接着沿你的新路走。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
+const TUTORIAL_BACKTRACK_BODY := "按 Tab 或 C 回溯时间：Q 向过去、E 向未来（或用鼠标滚轮沿时间移动），按 Enter 或空格确认回溯。\n所有物体会回到那一步，只有当前操控的你留在原地不动；\n被跳过的那段路会留下一个旧我：它从那一刻出发重走那段路，沿你走过的路跟着你走。\n旧我按世界时间出生：只有时间再次走到它出生的那一刻，它才出现；你把时间往回拨得比它出生更早，\n它也会消失，直到时间再次走到那一刻才重新出现。每次回溯只留下一个旧我，不会自己分叉变多。\n注意：那一步若有箱子正压在你脚下，回溯后你会站在那只箱子上（再走一步就下来，箱子留在原地）。"
 const TUTORIAL_CAUSAL_BODY := "平时你一次只能推动 1 个箱子，两个箱子连在一起就推不动。\n但旧我是历史的回声：它沿旧路向前、不看前方阻挡——\n由于因果效应，前面叠着几个箱子、还是你自己，都会被它连锁推走。\n箱子被顶到墙上会爆炸，你被顶到墙上爆炸则失败。"
 const MOVE_TIME := 0.085
 ## 玩家走完一步后，旧我（副本）起身跟步前的停顿：留出这段延迟，能一眼看清“先玩家、后副本”。
@@ -30,8 +32,8 @@ const GHOST_DELAY := 0.25
 const GHOST_MOVE_TIME := 0.13
 ## 副本不相邻跳动 / 挤开占位者（当前自己或箱子）时，被撞者滑开的时间。
 const GHOST_SHOVE_TIME := 0.10
-## 旧我走到回溯点时复刻回溯、从原点分出新副本的扩散光环总时长。
-const GHOST_FORK_FX_TIME := 0.34
+## 旧我出生时在落点处冒出的扩散光环总时长（旧我按世界时间到达出生时刻、刚刚出现时）。
+const GHOST_BIRTH_FX_TIME := 0.34
 const SWIPE_DIST := 34.0
 const SAVE_PATH := "user://redivider_save.cfg"
 const SAVE_VERSION := 2
@@ -142,11 +144,10 @@ var _history: HistoryTree
 ## （若旧我把我推走，再把这一格改成本回合结束时的最终站位）。回溯不删它——被跳过的那段路仍在记录里，
 ## 旧我就沿着它重走。任意时刻玩家都在 _log 的最后一格。
 var _log: Array[Vector2i] = []
-## 回溯事件：每次确认回溯记一条 {t: 回溯点（当时的 _log 下标）, x: 回溯目标那一刻的 _log 下标}。
-## 旧我走到下标 t 时复刻这次回溯：从 x 生出一个新副本。
-var _rewind_events: Array[Dictionary] = []
-## 旧我：{num, lag（落后 _log 末尾多少步）, start（出生时所在的 _log 下标）}。
-## 位置恒等于 _log[_log.size()-1 - lag]；它沿着 _log 一格一格重走，对世界的影响和当年的我完全一样。
+## 旧我：{num, birth（出生时刻 = 回溯目标节点的步数 moves）, at（出生时所在的 _log 下标 = 目标节点的 log_idx）}。
+## 它按世界时钟出生：clock = _sok.moves；clock < birth 时这个旧我还不存在（返回 -1）；
+## clock >= birth 时位置恒为 _log[at + (clock - birth)]，沿着 _log 一格一格重走，对世界的影响和当年的我完全一样。
+## 每次确认回溯只新增一个旧我，没有分叉繁殖。
 var _remnants: Array[Dictionary] = []
 var _remnant_counter: int = 0
 ## 撤销栈：每次成功动作（正常移动 / 时间回溯）之前压入一份完整状态快照，撤销时原样弹出恢复。
@@ -175,8 +176,8 @@ var _tree_moved: bool = false
 var _tree_hover_id: int = -1
 ## 箱子爆炸特效：{cell: Vector2i, t: 0..1}
 var _blasts: Array[Dictionary] = []
-## 旧我分叉特效（旧我走到回溯点、从目标生出一个新副本）：{cell: Vector2i, t: 0..1}（t < 0 表示回放还没走到分叉那一刻）
-var _fork_fx: Array[Dictionary] = []
+## 旧我出生特效（旧我按世界时间到达出生时刻、刚在落点出现）：{cell: Vector2i, t: 0..1}（t < 0 表示回放还没走到出生那一刻）
+var _birth_fx: Array[Dictionary] = []
 var _toast_text: String = ""
 var _toast_col: Color = Color.WHITE
 var _toast_t: float = 0.0
@@ -766,12 +767,15 @@ func _do_move(dir: Vector2i) -> void:
 	for cc in (res.get("crushed", []) as Array):
 		events.append({"kind": "explode", "cell": cc, "start": MOVE_TIME})
 		_spawn_blast(cc, MOVE_TIME)
-	# 记录每个旧我在本回合开始前站的位置（回放从这里出发）
+	# 记录每个旧我在本回合开始前站的位置（回放从这里出发）；这一刻还没出生的旧我不在场，不回放
 	var start_ghosts: Array = []
+	var prev_clock: int = _sok.moves - 1
 	for g in _remnants:
-		start_ghosts.append({"num": int(g["num"]), "from": _log[cur - 1 - int(g["lag"])]})
+		var gi: int = _remnant_idx_at(g, prev_clock)
+		if gi >= 0:
+			start_ghosts.append({"num": int(g["num"]), "from": _log[gi]})
 	var ghost_first_start: Dictionary = {}
-	# 旧我：你每走成一步，它们也沿 _log 跟一步（可能把当前的自己推走；走到回溯点还会分出新副本）。
+	# 旧我：你每走成一步，时钟前进一步；已在场的旧我沿 _log 跟一步，正好到出生时刻的旧我这时才出现。
 	# 逻辑立即结算，动作写进回放时间线，但要等玩家走完并停顿 GHOST_DELAY 后才开始播放。
 	if not _remnants.is_empty():
 		var ghost_delay: float = GHOST_DELAY if _ghost_delay else 0.0
@@ -880,7 +884,7 @@ func _flush_turn() -> void:
 	_kill_anim()
 	for b in _blasts:
 		b["t"] = maxf(0.0, float(b["t"]))
-	for e in _fork_fx:
+	for e in _birth_fx:
 		e["t"] = maxf(0.0, float(e["t"]))
 
 
@@ -940,7 +944,7 @@ func _on_undo() -> void:
 	_confetti_active = false
 	_confetti.clear()
 	_blasts.clear()
-	_fork_fx.clear()
+	_birth_fx.clear()
 	_facing = Sokoban.DOWN
 	_dead = false
 	_restore_state(snap)
@@ -955,7 +959,7 @@ func _can_undo() -> bool:
 	return not _undo_stack.is_empty()
 
 
-## 拍下此刻的完整状态快照：棋盘、历史树（含分支挂载关系）、我的路径 _log、回溯事件、旧我及其编号。kind = "move" / "jump"。
+## 拍下此刻的完整状态快照：棋盘、历史树（含分支挂载关系）、我的路径 _log、旧我及其编号。kind = "move" / "jump"。
 func _snapshot_state(kind: String) -> Dictionary:
 	return {
 		"kind": kind,
@@ -965,20 +969,16 @@ func _snapshot_state(kind: String) -> Dictionary:
 		"pushes": _sok.pushes,
 		"history": _history.snapshot(),
 		"log": _log.duplicate(),
-		"rewind_events": _rewind_events.duplicate(true),
 		"remnants": _remnants.duplicate(true),
 		"remnant_counter": _remnant_counter,
 	}
 
 
-## 按快照原样恢复（撤销 = 弹出最近一次动作前的快照）：棋盘、历史树、路径、回溯事件、旧我全部回到那一刻。
+## 按快照原样恢复（撤销 = 弹出最近一次动作前的快照）：棋盘、历史树、路径、旧我全部回到那一刻。
 func _restore_state(snap: Dictionary) -> void:
 	_sok.set_state(snap["player"], snap["boxes"], int(snap["moves"]), int(snap["pushes"]))
 	_history.restore(snap["history"])
 	_log.assign(snap.get("log", [_sok.player]))
-	_rewind_events.clear()
-	for ev in (snap.get("rewind_events", []) as Array).duplicate(true):
-		_rewind_events.append(ev)
 	_remnants.clear()
 	for g in (snap["remnants"] as Array).duplicate(true):
 		_remnants.append(g)
@@ -1082,7 +1082,7 @@ func _flash_msg(text: String, col: Color, dur: float = 1.5) -> void:
 
 
 # =====================================================================
-#  时间回溯：光标 / 确认分叉 / 旧我（落后的影子）
+#  时间回溯：光标 / 确认回溯 / 旧我（按世界时间出生的影子）
 # =====================================================================
 
 ## Tab：普通盘面 ↔ 时间回溯模式（同一个盘面；时间模式只移动历史光标，不改盘面、不建节点）。
@@ -1103,7 +1103,7 @@ func _on_tab_pressed() -> void:
 		if _time_path.size() <= 1:
 			_flash_msg("还没走过一步：先回棋盘走几步，再回来回溯", Color("#ffcf80"), 2.2)
 		else:
-			_flash_msg("时间回溯：按 Q 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（被跳过的那段路会留下一个重走它的旧我）；按 X 打开时间之树", Color("#8fe0bd"), 2.8)
+			_flash_msg("时间回溯：按 Q 或上下滚轮回到更早，再按 Enter / 空格确认回溯到这里（那一刻会出生一个旧我、重走你的路；往回跳得更早时它要等时间再次走到那一刻才出生）；按 X 打开时间之树", Color("#8fe0bd"), 3.0)
 	else:
 		_view = VIEW_NORMAL
 		_time_path.clear()
@@ -1162,8 +1162,9 @@ func _preview_stands_on_box() -> bool:
 ## 时间模式 Enter：确认回溯到光标所在的那一步（必须比现在更早）。
 ## 回溯完成时：世界（箱子、步数、推箱数）回到光标那一步，但玩家操控的角色不会跟着回溯——它留在原地不动。
 ## 如果光标那一步有箱子正占着原地不动的自己脚下这一格：箱子不挤开也不挤爆，人直接站在箱子上（再走一步就下来，箱子留在原地）。
-## 这一刻成为新的回溯事件：旧我走到回溯点（现在这一步的 _log 下标）时复刻回溯，从目标（光标那一步的 _log 下标）生出一个新副本；
-## 当场也立刻从目标生出一个旧我：它重走被跳过的那段路，落后 cur - x_log 步沿 _log 跟着我。
+## 这一步是回溯事件：世界时间（moves）回到光标那一步（时间 t = x.moves），并新增一个旧我 {birth: t, at: x.log_idx}：
+## 旧我按世界时间出生——时间走到 t 时它在目标那一刻出现，之后沿 _log 重走那段路；每次回溯只产生这一个旧我，不分叉。
+## 在这之前已经出生的旧我保留，它们的世界时间也一并回到 t（出生时刻晚于 t 的暂时消失，等时间再次走到它的出生时刻才重新出现）。
 ## 历史树在这一步下挂出新的分叉（跳转节点，站位 = 原地不动的你），旧分支节点保留但不再挂在当前时间线上。
 func _confirm_time_jump() -> void:
 	if (_view != VIEW_TIME and _view != VIEW_TREE) or _time_path.is_empty():
@@ -1186,29 +1187,30 @@ func _confirm_time_jump() -> void:
 		if not kept.has(b):
 			kept.append(b)
 	var on_box: bool = kept.has(stay)
-	# 回溯点 = 现在这一刻的 _log 下标；回溯目标 = 光标那一步对应的 _log 下标（节点.player == _log[log_idx]）
+	# 回溯前的现在这一刻的 _log 下标（新分叉节点的 log_idx）；回溯目标 = 光标那一步的节点（player == _log[log_idx]）
 	var cur: int = _log.size() - 1
 	var x_log: int = int(x.get("log_idx", 0))
+	var x_birth: int = int(x["moves"])
 	# 旧分支从分叉点摘下来（节点仍保留在历史里），换上新分叉
 	_undo_stack.append(pre)
 	_history.detach_child(x_id, suffix[0])
-	_history.add_jump(x_id, stay, kept, int(x["moves"]), int(x["pushes"]), cur)
-	# 记下这次回溯：之后任何旧我走到回溯点（_log 下标 cur）时都会复刻它，从 x_log 生出一个新副本
-	_rewind_events.append({"t": cur, "x": x_log})
-	# 当场生出一个旧我：从回溯目标出发、落后 cur - x_log 步沿 _log 重走那段被跳过的路
+	_history.add_jump(x_id, stay, kept, x_birth, int(x["pushes"]), cur)
+	# 每次回溯只新增一个旧我：它按世界时间出生——时间走到 x_birth 时，从 x_log 这一步起沿 _log 重走那段被跳过的路
 	_remnant_counter += 1
 	var g: Dictionary = {
 		"num": _remnant_counter,
-		"lag": cur - x_log,
-		"start": x_log,
+		"birth": x_birth,
+		"at": x_log,
 	}
 	_remnants.append(g)
-	# 回溯完成：世界（箱子、步数、推箱数）回到光标节点，玩家操控的这个自己跳回那一步的位置；
+	# 回溯完成：世界（箱子、步数、推箱数）回到光标节点（时间 = x_birth），玩家操控的这个自己留在原地；
 	# 被跳过的旧路线作为“轨迹（过去的自己）”重演。玩家原先的步数撤销栈已过期（清空），
 	# 但主场景的撤销栈保留：按 Z 可以撤销这次回溯本身，退回原来的时间线。
-	# 新生的旧我此刻站在回溯目标格上：先同步给逻辑层，set_state 重算机关时它就能踩按钮 / 压住门。
-	_sok.ghost_cells.assign(_ghost_cells_now())
-	_sok.set_state(stay, kept, int(x["moves"]), int(x["pushes"]))
+	# 回溯完成后时间正好 = x_birth：这个旧我此刻（刚出生）站在回溯目标格上；已在场的旧我也回到各自在时间 x_birth 的位置。
+	# 先按新时间同步旧我格子给逻辑层，set_state 重算机关时它们就能踩按钮 / 压住门。
+	_sok.ghost_cells.assign(_ghost_cells_at(x_birth))
+	_sok.set_state(stay, kept, x_birth, int(x["pushes"]))
+	_spawn_birth_fx(_log[x_log], 0.0)
 	_kill_anim()
 	_queued_dir = Vector2i.ZERO
 	_facing = Sokoban.DOWN
@@ -1222,33 +1224,45 @@ func _confirm_time_jump() -> void:
 	_refresh_hud()
 	queue_redraw()
 	if on_box:
-		_flash_msg("已回溯到第 %d 步：你留在原地，站在了脚下的箱子上（再走一步就下来，箱子留在原地）；%d 号旧我从那时出发，落后你 %d 步重走那段路" % [int(x["depth"]), int(g["num"]), int(g["lag"])], Color("#8fe0bd"), 3.2)
+		_flash_msg("已回溯到时间第 %d 步：你留在原地，站在了脚下的箱子上（再走一步就下来，箱子留在原地）；%d 号旧我从这一刻出生、重走那段路（时间拨回更早它会消失，再走到第 %d 步才重新出现）" % [x_birth, int(g["num"]), x_birth], Color("#8fe0bd"), 3.6)
 	else:
-		_flash_msg("已回溯到第 %d 步：世界回去了、你留在原地；%d 号旧我从那时出发，落后你 %d 步重走那段路，走到回溯点时会再分出一个副本" % [int(x["depth"]), int(g["num"]), int(g["lag"])], Color("#8fe0bd"), 3.2)
+		_flash_msg("已回溯到时间第 %d 步：世界回去了、你留在原地；%d 号旧我从这一刻出生、重走那段路（时间拨回更早它会消失，再走到第 %d 步才重新出现）" % [x_birth, int(g["num"]), x_birth], Color("#8fe0bd"), 3.6)
 	# 极端情况：回溯后的盘面恰好同时满足“箱子都在箱子终点 + 你站在玩家终点”，直接判定通关
 	if _sok.won:
 		_begin_win()
 
 
-## 你走成一步后：所有旧我沿我走过的路（_log）前进一格——各自总是落后 lag 步，位置 = _log[cur - lag]。
+## 你走成一步后：世界时间前进一步（clock = _sok.moves）。本回合开始前已在场的旧我沿 _log 前进一步：
+## 位置恒为 _log[at + (clock - birth)]，和当年走的路完全一样；出生时刻恰好等于本回合时钟的旧我，这一回合才出现
+## （落在出生格 _log[at]，本回合不推人）；出生时刻晚于本回合时钟的旧我还不存在。
+## 不设分叉 / 繁殖：每次回溯只对应一个旧我。
 ## 逻辑立即结算；每个动作同时写进本回合的回放时间线 events，由画面按时间播放（先玩家、停顿后旧我）。
 ## t0 = 旧我起身的时间点（玩家走完 + GHOST_DELAY）；ghost_first_start 记录每个旧我的起身时间。
-## 某个旧我这一步落脚在回溯点（事件的 t == cur - lag）时，它复刻那次回溯：从目标 x 立刻生出一个新副本
-## （新副本落后 cur - x 步，从下一回合才开始走）；它自己继续沿 _log 往前走（也就是沿着我回溯后的新路走）。
 ## 返回是否把当前的自己挤爆（此时进入死亡状态：动不了，只能 Z 撤回或 R 重开）。
 func _advance_ghosts(events: Array, t0: float, ghost_first_start: Dictionary, cur: int) -> bool:
 	var exploded: int = 0
-	var moving: int = _remnants.size()   # 本回合只推进一开始就在场的旧我；刚分出的新副本从下一回合开始走
-	# 旧我此刻所在格（与 _remnants 一一对应）：本回合开始前都还在原位；旧我和玩家、箱子一样能踩按钮 / 压住门
+	var clock: int = _sok.moves          # 本回合结束后的世界时间（走成这一步之后）
+	var prev_clock: int = clock - 1
+	# 每个旧我本回合开始前所在格（与 _remnants 一一对应）；还没出生的旧我留 NO_CELL 占位（不参与按钮 / 门判定）
 	var gcells: Array[Vector2i] = []
 	for g in _remnants:
-		gcells.append(_log[cur - 1 - int(g["lag"])])
-	for gi in moving:
+		var bi: int = _remnant_idx_at(g, prev_clock)
+		gcells.append(_log[bi] if bi >= 0 else NO_CELL)
+	for gi in _remnants.size():
 		var g: Dictionary = _remnants[gi]
 		var num: int = int(g["num"])
-		var lag: int = int(g["lag"])
-		var from_cell: Vector2i = _log[cur - 1 - lag]
-		var to_cell: Vector2i = _log[cur - lag]
+		var birth: int = int(g["birth"])
+		var at: int = int(g["at"])
+		if prev_clock < birth:
+			# 本回合开始前还没出生：只有世界时间正好走到出生时刻，才在这一拍出现（落在出生格 _log[at]）
+			if clock >= birth:
+				var born_cell: Vector2i = _log[at]
+				gcells[gi] = born_cell
+				events.append({"kind": "ghost_snap", "num": num, "from": born_cell, "to": born_cell, "start": t0})
+				_spawn_birth_fx(born_cell, t0)
+			continue
+		var from_cell: Vector2i = _log[at + (prev_clock - birth)]
+		var to_cell: Vector2i = _log[at + (clock - birth)]
 		var d: Vector2i = to_cell - from_cell
 		var adjacent: bool = absi(d.x) + absi(d.y) == 1
 		if adjacent:
@@ -1258,7 +1272,7 @@ func _advance_ghosts(events: Array, t0: float, ghost_first_start: Dictionary, cu
 		ghost_first_start[num] = t0
 		# 先把这个旧我挪到落点、同步给逻辑层，再结算它推开的占位者：按钮 / 门按旧我的新位置判定
 		gcells[gi] = to_cell
-		_sok.ghost_cells.assign(gcells)
+		_sok.ghost_cells.assign(_gcells_alive(gcells))
 		var r: Dictionary = _ghost_step(from_cell, to_cell, events, t0)
 		if r["crush"]:
 			# 任何一个自己（被挤到墙 / 逆向门上 = 历史被抹除 = 祖父悖论）→ 死亡：
@@ -1269,25 +1283,21 @@ func _advance_ghosts(events: Array, t0: float, ghost_first_start: Dictionary, cu
 			_flash_msg("你被旧我挤爆了！按 Z 撤回，或按 R 重新开始", Color("#ff9a9a"), 2.6)
 			return true
 		exploded += (r["exploded"] as Array).size()
-		# 落脚在回溯点：复刻那次回溯——从目标 x 生出一个新副本（落后 cur - x 步）
-		var landed: int = cur - lag
-		var arrive: float = t0 + (GHOST_MOVE_TIME if (adjacent or d == Vector2i.ZERO) else 0.0)
-		for ev in _rewind_events:
-			if int(ev["t"]) != landed:
-				continue
-			var x: int = int(ev["x"])
-			_remnant_counter += 1
-			_remnants.append({"num": _remnant_counter, "lag": cur - x, "start": x})
-			var spawn_cell: Vector2i = _log[x]
-			gcells.append(spawn_cell)
-			events.append({"kind": "ghost_snap", "num": _remnant_counter, "from": spawn_cell, "to": spawn_cell, "start": arrive})
-			_spawn_fork_fx(spawn_cell, arrive)
 	# 本回合所有旧我都走完：按它们的新位置重算按钮 / 门（也覆盖没推动任何东西、只是踩上 / 离开按钮或门格的情况）
-	_sok.ghost_cells.assign(gcells)
+	_sok.ghost_cells.assign(_gcells_alive(gcells))
 	_sok._recompute_mechanisms(true)
 	if exploded > 0:
 		_flash_msg("过去的自己把箱子顶到了墙上：箱子爆炸 ×%d" % exploded, Color("#ffb27a"), 1.8)
 	return false
+
+
+## 把带 NO_CELL 占位的旧我格子表过滤成真正的旧我格子列表（给 _sok.ghost_cells 用）。
+func _gcells_alive(gcells: Array[Vector2i]) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for c in gcells:
+		if c != NO_CELL:
+			out.append(c)
+	return out
 
 
 ## 旧我从 from_cell 走到 to_cell（逻辑立即结算，占位者被推的动作写进回放时间线 events）：
@@ -1347,8 +1357,7 @@ func _reset_time_state() -> void:
 	_remnants.clear()
 	_remnant_counter = 0
 	_blasts.clear()
-	_fork_fx.clear()
-	_rewind_events.clear()
+	_birth_fx.clear()
 	_log.clear()
 	_log.append(_sok.player)
 	_time_path.clear()
@@ -1360,55 +1369,56 @@ func _reset_time_state() -> void:
 	_sok._init_mechanisms()
 
 
-## 旧我此刻站在 _log 的第几格（它总是落后 lag 步）。
-func _remnant_log_idx(g: Dictionary) -> int:
-	return (_log.size() - 1) - int(g["lag"])
-
-
-## 旧我此刻所在的格子。
-func _remnant_cell(g: Dictionary) -> Vector2i:
-	if _log.is_empty():
-		return Vector2i.ZERO
-	return _log[clampi(_remnant_log_idx(g), 0, _log.size() - 1)]
-
-
-## 当前时刻所有旧我所在的格子（与 _remnants 一一对应，可重复）；同步给 _sok.ghost_cells，让旧我和玩家、箱子一样能踩按钮 / 压住门。
-func _ghost_cells_now() -> Array[Vector2i]:
-	var out: Array[Vector2i] = []
-	if _log.is_empty():
-		return out
-	for g in _remnants:
-		out.append(_remnant_cell(g))
-	return out
-
-
-## 世界走到 _log 第 at_log_idx 格的那一刻，已经出生的旧我所在格子的列表（回溯预览用）。
-func _ghost_cells_at(at_log_idx: int) -> Array[Vector2i]:
-	var out: Array[Vector2i] = []
-	for g in _remnants:
-		var i: int = _remnant_idx_at(g, at_log_idx)
-		if i >= 0:
-			out.append(_log[i])
-	return out
-
-
-## 回溯预览：在世界走到 _log[at_log_idx] 的那一刻，这个旧我站在 _log 的第几格；那一刻它还没出生就返回 -1。
-## 旧我在 cur = start + lag 的那一刻出生（start = 它出生的 _log 下标），之后位置 = _log[cur - lag]。
-func _remnant_idx_at(g: Dictionary, at_log_idx: int) -> int:
-	var born: int = int(g["start"]) + int(g["lag"])
-	if at_log_idx < born:
+## 旧我在世界时间走到 clock 时站在 _log 的第几格；那一刻它还没出生（clock < birth）就返回 -1。
+## 旧我按世界时间出生：出生时刻 birth = 回溯目标节点的步数 moves，at = 目标节点的 _log 下标；
+## clock >= birth 时位置恒为 _log[at + (clock - birth)]（沿 _log 跟着我走，和当年走的路一致）。
+func _remnant_idx_at(g: Dictionary, clock: int) -> int:
+	var birth: int = int(g["birth"])
+	if clock < birth:
 		return -1
-	var i: int = at_log_idx - int(g["lag"])
+	var i: int = int(g["at"]) + (clock - birth)
 	if i < 0 or i >= _log.size():
 		return -1
 	return i
 
 
-## 在世界走到 _log[at_log_idx] 的那一刻，已经出生的旧我数量。
-func _alive_remnant_count(at_log_idx: int) -> int:
+## 旧我此刻（世界时间 = _sok.moves）站在 _log 的第几格；还没出生返回 -1。
+func _remnant_log_idx(g: Dictionary) -> int:
+	return _remnant_idx_at(g, _sok.moves)
+
+
+## 旧我此刻所在的格子；还没出生返回它出生时的落点（调用方要先用 _remnant_log_idx >= 0 判断是否在场）。
+func _remnant_cell(g: Dictionary) -> Vector2i:
+	if _log.is_empty():
+		return Vector2i.ZERO
+	var i: int = _remnant_log_idx(g)
+	if i < 0:
+		return _log[clampi(int(g["at"]), 0, _log.size() - 1)]
+	return _log[i]
+
+
+## 世界时间走到 clock 时，已经出生的旧我所在格子的列表（回溯预览 / 当前时刻共用）。
+func _ghost_cells_at(clock: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if _log.is_empty():
+		return out
+	for g in _remnants:
+		var i: int = _remnant_idx_at(g, clock)
+		if i >= 0:
+			out.append(_log[i])
+	return out
+
+
+## 当前时刻所有旧我所在的格子（只含已经出生的，可重复）；同步给 _sok.ghost_cells，让旧我和玩家、箱子一样能踩按钮 / 压住门。
+func _ghost_cells_now() -> Array[Vector2i]:
+	return _ghost_cells_at(_sok.moves)
+
+
+## 世界时间走到 clock 时，已经出生的旧我数量。
+func _alive_remnant_count(clock: int) -> int:
 	var c: int = 0
 	for g in _remnants:
-		if at_log_idx >= int(g["start"]) + int(g["lag"]):
+		if clock >= int(g["birth"]):
 			c += 1
 	return c
 
@@ -1418,9 +1428,9 @@ func _spawn_blast(cell: Vector2i, delay: float = 0.0) -> void:
 	_blasts.append({"cell": cell, "t": -maxf(delay, 0.0)})
 
 
-## 生成一次旧我分叉特效（回溯点处冒出新副本）；delay > 0 表示逻辑虽已结算，但要等回放走到分叉那一刻才出现。
-func _spawn_fork_fx(cell: Vector2i, delay: float = 0.0) -> void:
-	_fork_fx.append({"cell": cell, "t": -maxf(delay, 0.0)})
+## 生成一次旧我出生特效（世界时间走到出生时刻、旧我刚在落点出现）；delay > 0 表示等回放走到出生那一刻才出现。
+func _spawn_birth_fx(cell: Vector2i, delay: float = 0.0) -> void:
+	_birth_fx.append({"cell": cell, "t": -maxf(delay, 0.0)})
 
 
 # =====================================================================
@@ -1607,11 +1617,11 @@ func _refresh_hud() -> void:
 		_moves_value.text = "%d/%d" % [_scrub_idx + 1, maxi(_time_path.size(), 1)]
 		_pushes_pill.visible = true
 		_pushes_title.text = "旧我"
-		# 只数这一刻已经出生的旧我（光标停在过去时，那一刻还没出生的旧我不算）
-		var at_log: int = _log.size() - 1
+		# 只数这一刻已经出生的旧我（按世界时间门控：光标停在过去时，出生时刻晚于那一刻的旧我不算）
+		var at_clock: int = _sok.moves
 		if _view != VIEW_NORMAL and not _time_path.is_empty():
-			at_log = int(_preview_node().get("log_idx", 0))
-		_pushes_value.text = str(_alive_remnant_count(at_log))
+			at_clock = int(_preview_node().get("moves", _sok.moves))
+		_pushes_value.text = str(_alive_remnant_count(at_clock))
 	else:
 		# 正常游戏不展示步数与推箱数（按需求去掉统计，不给玩家看）；内部仍更新数值以保持状态一致
 		_moves_pill.visible = false
@@ -2079,17 +2089,17 @@ func _process(delta: float) -> void:
 			if bt >= 1.0:
 				_blasts.remove_at(i)
 		i -= 1
-	# 旧我分叉特效（同样用负 t 倒数等待回放走到分叉那一刻）
-	var j: int = _fork_fx.size() - 1
+	# 旧我出生特效（同样用负 t 倒数等待回放走到旧我出生的那一刻）
+	var j: int = _birth_fx.size() - 1
 	while j >= 0:
-		var jt: float = float(_fork_fx[j]["t"])
+		var jt: float = float(_birth_fx[j]["t"])
 		if jt < 0.0:
-			_fork_fx[j]["t"] = minf(0.0, jt + delta)
+			_birth_fx[j]["t"] = minf(0.0, jt + delta)
 		else:
-			jt += delta / GHOST_FORK_FX_TIME
-			_fork_fx[j]["t"] = jt
+			jt += delta / GHOST_BIRTH_FX_TIME
+			_birth_fx[j]["t"] = jt
 			if jt >= 1.0:
-				_fork_fx.remove_at(j)
+				_birth_fx.remove_at(j)
 		j -= 1
 	if _toast_t > 0.0:
 		_toast_t = maxf(0.0, _toast_t - delta)
@@ -2405,7 +2415,7 @@ func _draw_board() -> void:
 		vis_boxes_cells.append(Vector2i(Vector2(vb).round()))
 	var vis_ghost_cells: Array = []
 	if pre:
-		vis_ghost_cells = _ghost_cells_at(int(_preview_node().get("log_idx", 0)))
+		vis_ghost_cells = _ghost_cells_at(int(_preview_node().get("moves", 0)))
 	elif anim_vis:
 		for num in _draw_ghost_override.keys():
 			vis_ghost_cells.append(Vector2i((_draw_ghost_override[num] as Vector2).round()))
@@ -2511,26 +2521,28 @@ func _draw_board() -> void:
 		_draw_blasts()
 
 	# 旧我（副本）：灰色带编号，只画本体（它们重走的是我实际走过的路 _log）。
-	# 回溯预览时也要画出“已经出生的自己”——世界回到光标那一步对应的 _log 下标 pre_log_idx，
-	# 只要一个旧我出生在那个时刻之前（at >= start + lag），它当时就已经在场，站在 _log[at - lag]，半透明地画出来。
+	# 旧我按世界时间出生：回溯预览时按光标那一步的时间 pre_clock 门控，出生时刻晚于那一刻的旧我不画；
+	# 已经出生的旧我这刻站在 _log[at + (pre_clock - birth)]，半透明地画出来。
 	if pre:
 		var pn: Dictionary = _preview_node()
-		var pre_log_idx: int = int(pn.get("log_idx", int(pn["moves"])))
+		var pre_clock: int = int(pn.get("moves", 0))
 		for g in _remnants:
-			var pidx: int = _remnant_idx_at(g, pre_log_idx)
+			var pidx: int = _remnant_idx_at(g, pre_clock)
 			if pidx >= 0:
 				_draw_preview_remnant(g["num"], _log[pidx])
 	else:
 		for g in _remnants:
+			if _remnant_log_idx(g) < 0:
+				continue    # 还没出生（时间还没走到它的出生时刻）的旧我不在场，不画
 			if anim_vis:
-				# 回放中只画已经出现在时间线上的（回合开始时已在场 + 本回合刚到回溯点分出的新副本）
+				# 回放中只画已经出现在时间线上的（回合开始时已在场 + 本回合刚好到出生时刻的）
 				if not _draw_ghost_override.has(int(g["num"])):
 					continue
 			_draw_board_remnant(g, not anim_vis)
 
-	# 旧我分叉特效：旧我走到回溯点、复刻回溯生出新副本时，落点处的扩散光环（只属于现在）
-	if (not pre) and not _fork_fx.is_empty():
-		_draw_fork_fx()
+	# 旧我出生特效：旧我按世界时间到达出生时刻、刚在落点出现时的扩散光环（只属于现在）
+	if (not pre) and not _birth_fx.is_empty():
+		_draw_birth_fx()
 
 	# 时间回溯预览：在光标那一步的位置画一个半透明的“那时的自己”（回溯完成时它就从这里出发成环）
 	if pre and pre_player != _sok.player:
@@ -2557,6 +2569,8 @@ func _draw_board() -> void:
 	# 编号最后统一画在最上层：即使旧我与当前的自己同格也看得见编号
 	if not pre:
 		for g in _remnants:
+			if _remnant_log_idx(g) < 0:
+				continue
 			if anim_vis and not _draw_ghost_override.has(int(g["num"])):
 				continue
 			_draw_board_remnant_badge(g)
@@ -2791,9 +2805,8 @@ func _draw_board_remnant(g: Dictionary, show_next: bool = true) -> void:
 		_draw_remnant_next_mark(g, c, ts)
 
 
-## 旧我身上的“下一步”标记：
-## - 白色箭头：从身体中心指向它下一步要走向的方向（下一步 = _log 里紧接在它当前落点后面的那一格；不相邻的跳动取主轴方向）；
-## - 白色圆环：只在下一步的落点正好是一次回溯点时画——它走到那里就会复刻那次回溯，从原点分出一个新副本。圆环和箭头同时存在。
+## 旧我身上的“下一步”标记：白色箭头，从身体中心指向它下一步要走向的方向
+## （下一步 = _log 里紧接在它当前落点后面的那一格；不相邻的跳动取主轴方向）。
 func _draw_remnant_next_mark(g: Dictionary, c: Vector2, s: float) -> void:
 	var idx: int = _remnant_log_idx(g)
 	if idx < 0 or idx + 1 >= _log.size():
@@ -2802,15 +2815,6 @@ func _draw_remnant_next_mark(g: Dictionary, c: Vector2, s: float) -> void:
 	var to_cell: Vector2i = _log[idx + 1]
 	var dv: Vector2i = to_cell - from_cell
 	var under := Color(0.06, 0.09, 0.15, 0.55)
-	var forks_next: bool = false
-	for ev in _rewind_events:
-		if int(ev["t"]) == idx + 1:
-			forks_next = true
-			break
-	if forks_next:
-		var r: float = s * 0.19
-		draw_arc(c, r, 0.0, TAU, 28, under, maxf(2.5, s * 0.115), true)
-		draw_arc(c, r, 0.0, TAU, 28, Color(1.0, 1.0, 1.0, 0.96), maxf(1.5, s * 0.07), true)
 	var d := Vector2.ZERO
 	if absi(dv.x) + absi(dv.y) == 1:
 		d = Vector2(dv)
@@ -2879,7 +2883,7 @@ func _draw_board_remnant_badge(g: Dictionary) -> void:
 	_draw_num_badge(_remnant_draw_center(g), _ts, int(g["num"]), 1.0)
 
 
-## 时间模式下，从旧我指向它下一步落点的箭头（它总是落后 lag 步：你走一步，它就沿 _log 跟到下一格）。
+## 时间模式下，从旧我指向它下一步落点的箭头（世界时间每前进一步，它就沿 _log 跟到下一格）。
 ## 相邻一步用青色箭头；若这一步是不相邻的跳动（当年被旧我推走），用暖色虚线连到落点。
 func _draw_remnant_step_arrow(g: Dictionary, ghost_px: Vector2) -> void:
 	var idx: int = _remnant_log_idx(g)
@@ -2925,14 +2929,14 @@ func _draw_num_badge(c: Vector2, s: float, num: int, fade: float = 1.0) -> void:
 	draw_string(_bold_font, bp + Vector2(-tw.x * 0.5, fsz * 0.36), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, Color(0.10, 0.14, 0.22, 1.0 * fade))
 
 
-## 旧我分叉特效：旧我走到回溯点时复刻那次回溯，从原点生出一个新副本。
-## 落点（新副本原点）处冒出一圈扩散的青色光环 + 暖色内环 + 四周迸出的光屑。
-func _draw_fork_fx() -> void:
-	for e in _fork_fx:
+## 旧我出生特效：世界时间走到旧我的出生时刻，它刚从落点出现。
+## 落点处冒出一圈扩散的青色光环 + 暖色内环 + 四周迸出的光屑。
+func _draw_birth_fx() -> void:
+	for e in _birth_fx:
 		var raw: float = float(e["t"])
 		if raw < 0.0:
-			continue  # 回放还没走到分叉那一刻
-		var k: float = clampf(raw / GHOST_FORK_FX_TIME, 0.0, 1.0)
+			continue  # 回放还没走到出生那一刻
+		var k: float = clampf(raw / GHOST_BIRTH_FX_TIME, 0.0, 1.0)
 		var ek: float = _ease(k)
 		var a: float = 1.0 - k
 		var c: Vector2 = _grid_to_px(Vector2(e["cell"]))
